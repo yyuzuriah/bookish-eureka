@@ -407,6 +407,24 @@ function clearMessage() {
   message.className = "form-message";
 }
 
+function updateAuthStorageNotice() {
+  const notice = document.querySelector("#auth-storage-notice");
+  const copy = notice.lastElementChild;
+  if (supabaseClient) {
+    notice.classList.remove("is-local-only");
+    copy.textContent = "Cloud login is enabled. Your account and profile sync through Supabase across devices.";
+    return;
+  }
+
+  notice.classList.add("is-local-only");
+  const reason = cloudClientError
+    ? `Supabase couldn't load: ${cloudClientError}`
+    : cloudConfigIsIncomplete
+      ? "Supabase settings are incomplete."
+      : "Supabase is not configured.";
+  copy.textContent = `${reason} Local accounts are saved per browser and website address, so an account created on localhost won't sign in at halo.io.`;
+}
+
 function switchTab(tab) {
   const isSignup = tab === "signup";
   signupTab.classList.toggle("is-active", isSignup);
@@ -1801,6 +1819,7 @@ document.querySelector("#signout-button").addEventListener("click", async () => 
 
 async function initializeApp() {
   const requestedUsername = new URLSearchParams(window.location.search).get("username");
+  updateAuthStorageNotice();
   if (cloudClientError) {
     setMessage(`Cloud accounts are unavailable: ${cloudClientError}`);
   } else if (cloudConfigIsIncomplete) {
