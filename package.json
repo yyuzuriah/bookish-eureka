@@ -1,0 +1,14 @@
+{
+  "name": "halo-biolink",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A modern multi-page bio-link profile application",
+  "scripts": {
+    "start": "python3 -m http.server 8000 --bind 0.0.0.0",
+    "test": "node --check Script.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.120.1",
+    "jquery": "^3.7.1"
+  }
+}

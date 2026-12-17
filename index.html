@@ -7,12 +7,14 @@
     <meta name="description" content="Make a little corner of the internet that feels like you.">
     <title>halo — your corner of the internet</title>
     <link rel="stylesheet" href="Style.css">
+    <script src="node_modules/jquery/dist/jquery.min.js" defer></script>
+    <script src="app.js" defer></script>
     <script src="Script.js" defer></script>
   </head>
   <body>
     <div class="page-shell">
       <header class="topbar">
-        <a class="brand" href="#" aria-label="halo home">
+        <a class="brand" href="index.html" aria-label="halo home">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 32 32" fill="none">
               <circle cx="16" cy="16" r="10.25" stroke="currentColor" stroke-width="2.5"/>
@@ -22,7 +24,19 @@
           </span>
           <span>halo<span class="brand-period">.</span></span>
         </a>
-        <div class="topbar-note"><span class="status-dot"></span> A softer side of the internet</div>
+        <nav class="main-nav" aria-label="Primary navigation">
+          <a class="nav-link" href="index.html">Home</a>
+          <a class="nav-link" href="explore.html">Explore</a>
+          <a class="nav-link" href="demo.html">Demo Builder</a>
+          <a class="nav-link" href="about.html">About</a>
+          <a class="nav-link" href="index.html#login">Login / Sign Up</a>
+          <button class="theme-button" type="button" data-theme-toggle aria-pressed="false">Light mode</button>
+        </nav>
+        <button class="menu-button" type="button" data-menu-button aria-expanded="false" aria-label="Open navigation">Menu</button>
+        <nav class="mobile-nav" data-mobile-menu aria-label="Mobile navigation">
+          <a href="index.html">Home</a><a href="explore.html">Explore</a><a href="demo.html">Demo Builder</a><a href="about.html">About</a><a href="index.html#login">Login / Sign Up</a>
+          <button class="theme-button" type="button" data-theme-toggle>Light mode</button>
+        </nav>
       </header>
 
       <main class="main-content">
@@ -89,7 +103,11 @@
             <input class="text-input" id="signup-email" name="email" type="email" placeholder="you@example.com" autocomplete="email" required>
 
             <label class="field-label" for="signup-password">Create a password</label>
-            <input class="text-input" id="signup-password" name="password" type="password" placeholder="At least 8 characters" minlength="8" autocomplete="new-password" required>
+            <div class="password-field"><input class="text-input" id="signup-password" name="password" type="password" placeholder="At least 8 characters" minlength="8" autocomplete="new-password" required><button class="password-toggle" type="button" data-password-toggle="signup-password" aria-label="Show password">Show</button></div>
+            <div class="password-strength" id="password-strength" aria-live="polite">Use 8+ characters with uppercase, lowercase, number, and symbol.</div>
+            <label class="field-label" for="signup-confirm-password">Confirm password</label>
+            <div class="password-field"><input class="text-input" id="signup-confirm-password" name="confirmPassword" type="password" placeholder="Repeat your password" minlength="8" autocomplete="new-password" required><button class="password-toggle" type="button" data-password-toggle="signup-confirm-password" aria-label="Show password">Show</button></div>
+            <div class="password-match" id="password-match" aria-live="polite"></div>
 
             <button class="submit-button" type="submit">
               <span>Create my halo</span><span class="button-arrow" aria-hidden="true">→</span>
@@ -102,7 +120,8 @@
             <input class="text-input" id="login-email" name="email" type="email" placeholder="you@example.com" autocomplete="email" required>
 
             <label class="field-label" for="login-password">Password</label>
-            <input class="text-input" id="login-password" name="password" type="password" placeholder="Your password" autocomplete="current-password" required>
+            <div class="password-field"><input class="text-input" id="login-password" name="password" type="password" placeholder="Your password" autocomplete="current-password" required><button class="password-toggle" type="button" data-password-toggle="login-password" aria-label="Show password">Show</button></div>
+            <button class="text-button forgot-password" id="forgot-password" type="button">Forgot password?</button>
 
             <button class="submit-button login-submit" type="submit">
               <span>Welcome back</span><span class="button-arrow" aria-hidden="true">→</span>
@@ -121,6 +140,8 @@
               <p class="dashboard-intro">Shape your little corner. Changes save in this browser as you go.</p>
             </div>
             <div class="dashboard-actions">
+              <button class="theme-button" id="share-profile-button" type="button">Share</button>
+              <button class="theme-button" id="save-profile-button" type="button">Save changes</button>
               <a class="profile-preview-link" id="profile-preview-link" href="#" target="_blank" rel="noopener noreferrer">View public page <span aria-hidden="true">↗</span></a>
               <button class="signout-button" id="signout-button" type="button">Sign out</button>
             </div>
@@ -166,6 +187,7 @@
                     </select>
                   </label>
                 </div>
+                <label class="field-label" for="edit-public"><input id="edit-public" type="checkbox" checked> Show this profile in the public directory</label>
                 <label class="field-label avatar-label" for="edit-avatar">Profile photo <span>Optional · JPG, PNG, or WebP up to 2 MB</span></label>
                 <div class="avatar-controls">
                   <input class="file-input" id="edit-avatar" type="file" accept="image/jpeg,image/png,image/webp">
@@ -205,6 +227,7 @@
                 </div>
               </article>
               <p class="preview-help">This preview updates as you edit. Your page opens in a new tab.</p>
+              <div class="table-wrap dashboard-stats"><table><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody><tr><th scope="row">Total views</th><td>Not connected</td></tr><tr><th scope="row">Total link clicks</th><td>Not connected</td></tr><tr><th scope="row">Active links</th><td id="active-link-count">0</td></tr><tr><th scope="row">Creation date</th><td id="profile-created">Not set</td></tr></tbody></table></div>
             </aside>
           </div>
         </section>
@@ -247,10 +270,15 @@
       </main>
 
       <footer class="footer">
-        <span>Made for all the versions of you. <span class="footer-heart">♥</span></span>
-        <span class="footer-right">A LITTLE SPACE TO BE <span>YOURSELF</span></span>
+        <div class="footer-brand"><strong>halo.</strong><span>Make a little corner of the internet that feels like you.</span></div>
+        <nav class="footer-nav" aria-label="Footer navigation"><a href="index.html">Home</a><a href="explore.html">Explore</a><a href="demo.html">Demo</a><a href="about.html">About</a><a href="about.html#credits">Credits</a><a href="mailto:hello@halo.page">Contact</a></nav>
+        <span class="footer-right">© 2026 halo · <a href="https://github.com/" target="_blank" rel="noopener noreferrer">GitHub</a></span>
       </footer>
     </div>
+    <div class="share-modal modal" id="share-modal" role="dialog" aria-modal="true" aria-labelledby="share-title">
+      <div class="modal-dialog"><h2 id="share-title">Share your profile</h2><input class="search-input" id="share-url" readonly><div class="slideshow-controls"><button class="theme-button" id="copy-profile-url" type="button">Copy URL</button><button class="theme-button" id="close-share-modal" type="button">Close</button></div></div>
+    </div>
+    <div class="toast" id="share-toast">Profile URL copied</div>
     <div class="ambient ambient-left" aria-hidden="true"></div>
     <div class="ambient ambient-right" aria-hidden="true"></div>
   </body>

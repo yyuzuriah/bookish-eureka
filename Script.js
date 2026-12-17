@@ -153,6 +153,7 @@ function normalizeAccount(account) {
     accent: typeof account.accent === "string" && /^#[\da-f]{6}$/i.test(account.accent) ? account.accent : "#b89af3",
     background: typeof account.background === "string" && /^#[\da-f]{6}$/i.test(account.background) ? account.background : "#29243a",
     font: ["manrope", "dm-sans", "serif"].includes(account.font) ? account.font : "manrope",
+    public: account.public !== false,
     avatar: isSafeAvatar(account.avatar) ? account.avatar : ""
   };
 }
@@ -389,6 +390,8 @@ function saveProfilePatch(patch) {
       cleanPatch.accent = value;
     } else if (key === "background" && typeof value === "string" && /^#[\da-f]{6}$/i.test(value)) {
       cleanPatch.background = value;
+    } else if (key === "public" && typeof value === "boolean") {
+      cleanPatch.public = value;
     } else if (key === "font" && ["manrope", "dm-sans", "serif"].includes(value)) {
       cleanPatch.font = value;
     } else if (key === "avatar" && (value === "" || isSafeAvatar(value))) {
@@ -498,6 +501,9 @@ function showDashboard(account, demo = false) {
   document.querySelector("#edit-background").value = currentAccount.background;
   document.querySelector("#edit-font").value = currentAccount.font;
   document.querySelector("#edit-avatar").value = "";
+  document.querySelector("#edit-public").checked = currentAccount.public;
+  document.querySelector("#active-link-count").textContent = String(renderLinkCards(document.querySelector("#preview-link-list"), null, currentAccount.links));
+  document.querySelector("#profile-created").textContent = typeof currentAccount.createdAt === "string" ? new Date(currentAccount.createdAt).toLocaleDateString() : "Not set";
   renderLinkEditor(currentAccount.links);
   renderDashboardPreview(currentAccount);
 }
@@ -544,6 +550,7 @@ document.querySelector("#try-demo-button").addEventListener("click", () => {
   document.querySelector("#dashboard-title").focus();
 });
 document.querySelector("#demo-signup-button").addEventListener("click", () => {
+  localStorage.setItem("halo.demo-transfer.v1", JSON.stringify(currentAccount));
   isDemoMode = false;
   currentAccount = null;
   dashboardPanel.hidden = true;
@@ -643,6 +650,10 @@ document.querySelector("#add-link").addEventListener("click", () => {
   linkEditorList.querySelector(".link-editor-row:last-child [data-link-label]").focus();
 });
 
+document.querySelector("#edit-public").addEventListener("change", (event) => {
+  saveProfilePatch({ public: event.target.checked });
+});
+
 document.querySelector("#edit-avatar").addEventListener("change", async (event) => {
   const [file] = event.target.files;
   if (!file) return;
@@ -661,6 +672,34 @@ document.querySelector("#remove-avatar").addEventListener("click", () => {
   saveProfilePatch({ avatar: "" });
 });
 
+function passwordScore(password) {
+  let score = 0;
+  if (password.length >= 8) score++;
+  if (/[a-z]/.test(password) && /[A-Z]/.test(password)) score++;
+  if (/\d/.test(password)) score++;
+  if (/[^A-Za-z0-9]/.test(password)) score++;
+  return score;
+}
+
+const signupPassword = document.querySelector("#signup-password");
+const confirmPassword = document.querySelector("#signup-confirm-password");
+signupPassword.addEventListener("input", () => {
+  const score = passwordScore(signupPassword.value);
+  const labels = ["Too weak", "Fair", "Good", "Strong", "Very strong"];
+  document.querySelector("#password-strength").textContent = `${labels[score]} password`;
+  document.querySelector("#password-strength").dataset.score = String(score);
+});
+confirmPassword.addEventListener("input", () => {
+  const match = confirmPassword.value === signupPassword.value;
+  document.querySelector("#password-match").textContent = confirmPassword.value
+    ? (match ? "Passwords match." : "Passwords do not match.")
+    : "";
+});
+
+document.querySelector("#forgot-password").addEventListener("click", () => {
+  setMessage("Password recovery needs Supabase email configuration. Configure Supabase, or use a local account password to continue.");
+});
+
 signupForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   clearMessage();
@@ -676,8 +715,12 @@ signupForm.addEventListener("submit", async (event) => {
     setMessage("Please enter a name between 1 and 40 characters.");
     return;
   }
-  if (password.length < 8) {
-    setMessage("Choose a password with at least 8 characters.");
+  if (password.length < 8 || passwordScore(password) < 3) {
+    setMessage("Use at least 8 characters with uppercase, lowercase, and a number.");
+    return;
+  }
+  if (String(formData.get("confirmPassword")) !== password) {
+    setMessage("Your passwords do not match.");
     return;
   }
   button.disabled = true;
@@ -698,10 +741,14 @@ signupForm.addEventListener("submit", async (event) => {
 
     const salt = randomSalt();
     const passwordHash = await hashPassword(password, salt);
-    accounts.push({
-      name, email, username, salt, passwordHash,
-      bio: "", location: "", links: [], accent: "#b89af3", background: "#29243a", font: "manrope", avatar: ""
-    });
+    const transferred = JSON.parse(localStorage.getItem("halo.demo-transfer.v1") || "null");
+    accounts.push(normalizeAccount({
+      name, email, username, salt, passwordHash, createdAt: new Date().toISOString(), public: true,
+      bio: transferred?.bio || "", location: transferred?.location || "", links: transferred?.links || [],
+      accent: transferred?.accent || "#b89af3", background: transferred?.background || "#29243a",
+      font: transferred?.font || "manrope", avatar: transferred?.avatar || ""
+    }));
+    localStorage.removeItem("halo.demo-transfer.v1");
     localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts));
     saveSession({ name, email, username });
   } catch (error) {
@@ -709,6 +756,31 @@ signupForm.addEventListener("submit", async (event) => {
   } finally {
     button.disabled = false;
     button.querySelector("span").textContent = "Create my halo";
+  }
+});
+
+document.querySelector("#save-profile-button").addEventListener("click", () => {
+  if (!currentAccount) return;
+  setDashboardStatus(isDemoMode
+    ? "Demo changes remain local and are not published."
+    : "Profile changes saved in this browser.");
+});
+
+document.querySelector("#share-profile-button").addEventListener("click", () => {
+  if (!currentAccount) return;
+  const modal = document.querySelector("#share-modal");
+  document.querySelector("#share-url").value = `${location.origin}${location.pathname}?username=${encodeURIComponent(currentAccount.username)}`;
+  modal.classList.add("is-open");
+});
+document.querySelector("#close-share-modal").addEventListener("click", () => document.querySelector("#share-modal").classList.remove("is-open"));
+document.querySelector("#copy-profile-url").addEventListener("click", async () => {
+  try {
+    await navigator.clipboard.writeText(document.querySelector("#share-url").value);
+    const toast = document.querySelector("#share-toast");
+    toast.style.display = "block";
+    setTimeout(() => toast.style.display = "none", 1600);
+  } catch {
+    setDashboardStatus("Couldn’t copy the URL. Select it in the share window and copy manually.", true);
   }
 });
 
