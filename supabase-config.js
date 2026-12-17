@@ -4,5 +4,6 @@
  */
 window.HALO_SUPABASE_CONFIG = {
   url: "",
-  anonKey: ""
+  anonKey: "",
+  mediaBucket: "halo-media"
 };

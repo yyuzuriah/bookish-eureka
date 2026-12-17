@@ -8,6 +8,8 @@
     <title>halo — your corner of the internet</title>
     <link rel="stylesheet" href="Style.css">
     <script src="node_modules/jquery/dist/jquery.min.js" defer></script>
+    <script src="node_modules/@supabase/supabase-js/dist/umd/supabase.js" defer></script>
+    <script src="supabase-config.js" defer></script>
     <script src="app.js" defer></script>
     <script src="Script.js" defer></script>
   </head>
@@ -195,6 +197,54 @@
                 </div>
               </section>
 
+              <details class="editor-section customization-drawer" id="customization-drawer">
+                <summary>Immersive customizations</summary>
+                <p class="section-copy">Background, cursor, and audio settings for your published page.</p>
+                <label class="field-label" for="edit-layout">Profile layout</label>
+                <select class="text-input" id="edit-layout" data-profile-field="layoutMode">
+                  <option value="panel">Floating glass panel</option>
+                  <option value="bleed">Open full-bleed</option>
+                </select>
+
+                <h4>Background</h4>
+                <label class="field-label" for="edit-background-file">Upload image or video</label>
+                <input class="file-input" id="edit-background-file" type="file" accept="image/*,video/mp4,video/webm,.gif,.tif,.tiff,.heic,.heif,.raw,.dng,.cr2,.nef,.arw">
+                <label class="field-label" for="edit-background-url">Or use a media URL</label>
+                <input class="text-input" id="edit-background-url" type="url" placeholder="https://example.com/background.mp4">
+                <button class="remove-avatar-button" id="remove-background" type="button">Remove background</button>
+                <label class="range-field" for="edit-overlay">Dark overlay <output id="overlay-value">35%</output>
+                  <input id="edit-overlay" data-profile-field="overlayOpacity" type="range" min="0" max="80" step="1" value="35">
+                </label>
+
+                <h4>Custom cursor</h4>
+                <label class="field-label" for="edit-cursor-preset">Cursor preset</label>
+                <select class="text-input" id="edit-cursor-preset" data-profile-field="cursorPreset">
+                  <option value="default">Default pointer</option>
+                  <option value="sparkle">Sparkle</option>
+                  <option value="crosshair">Crosshair</option>
+                  <option value="pointer">Pointer</option>
+                </select>
+                <label class="field-label" for="edit-cursor-file">Upload cursor image (PNG, SVG, ICO)</label>
+                <input class="file-input" id="edit-cursor-file" type="file" accept="image/png,image/svg+xml,image/x-icon,image/vnd.microsoft.icon,.ico">
+                <label class="field-label" for="edit-cursor-url">Or use a cursor image URL</label>
+                <input class="text-input" id="edit-cursor-url" type="url" placeholder="https://example.com/cursor.png">
+                <div class="appearance-controls cursor-controls">
+                  <label class="font-field" for="edit-cursor-size">Size<input class="text-input" id="edit-cursor-size" data-profile-field="cursorSize" type="number" min="12" max="96" value="32"></label>
+                  <label class="font-field" for="edit-cursor-hotspot-x">Hotspot X<input class="text-input" id="edit-cursor-hotspot-x" data-profile-field="cursorHotspotX" type="number" min="0" max="96" value="0"></label>
+                  <label class="font-field" for="edit-cursor-hotspot-y">Hotspot Y<input class="text-input" id="edit-cursor-hotspot-y" data-profile-field="cursorHotspotY" type="number" min="0" max="96" value="0"></label>
+                </div>
+                <button class="remove-avatar-button" id="reset-cursor" type="button">Reset cursor to default</button>
+
+                <h4>Audio</h4>
+                <label class="field-label" for="edit-audio-file">Upload an audio track</label>
+                <input class="file-input" id="edit-audio-file" type="file" accept="audio/*,.mp3">
+                <label class="field-label" for="edit-audio-url">Or use an audio URL</label>
+                <input class="text-input" id="edit-audio-url" type="url" placeholder="https://example.com/track.mp3">
+                <label class="field-label"><input id="edit-audio-loop" data-profile-field="audioLoop" type="checkbox" checked> Loop audio by default</label>
+                <button class="remove-avatar-button" id="remove-audio" type="button">Remove audio</button>
+                <p class="media-status" id="media-status" role="status" aria-live="polite"></p>
+              </details>
+
               <section class="editor-section links-editor-section" aria-labelledby="links-heading">
                 <div class="section-heading-row">
                   <div>
@@ -234,16 +284,23 @@
 
         <section class="public-profile" id="public-profile" aria-labelledby="profile-name" hidden>
           <a class="profile-home-link" href="index.html">← Make your own halo</a>
+          <div class="profile-backdrop" id="profile-backdrop" aria-hidden="true">
+            <img id="profile-background-image" alt="" hidden>
+            <video id="profile-background-video" autoplay loop muted playsinline hidden></video>
+          </div>
+          <div class="profile-scrim" id="profile-scrim" aria-hidden="true"></div>
           <article class="profile-card" id="profile-card">
             <div class="profile-cover">
-              <div class="profile-cover-orbit profile-cover-orbit-one"></div>
-              <div class="profile-cover-orbit profile-cover-orbit-two"></div>
+              <div class="profile-cover-art" aria-hidden="true">
+                <div class="profile-cover-orbit profile-cover-orbit-one"></div>
+                <div class="profile-cover-orbit profile-cover-orbit-two"></div>
+                <span class="profile-star profile-star-one">✦</span>
+                <span class="profile-star profile-star-two">✧</span>
+              </div>
               <div class="profile-avatar" id="profile-avatar" aria-hidden="true">
                 <img id="profile-avatar-image" alt="" hidden>
                 <span id="profile-avatar-initial">H</span>
               </div>
-              <span class="profile-star profile-star-one" aria-hidden="true">✦</span>
-              <span class="profile-star profile-star-two" aria-hidden="true">✧</span>
             </div>
             <div class="profile-body">
               <div class="profile-kicker"><span class="status-dot"></span> A LITTLE SPACE ON THE INTERNET</div>
@@ -259,6 +316,13 @@
               <div class="profile-signoff">made with <span>♥</span> on halo</div>
             </div>
           </article>
+          <div class="profile-audio-pill" id="profile-audio-pill" hidden>
+            <audio id="profile-audio" loop></audio>
+            <button type="button" id="audio-toggle" aria-label="Play audio">▶</button>
+            <button type="button" id="audio-mute" aria-label="Mute audio">♫</button>
+            <label aria-label="Audio volume"><input id="audio-volume" type="range" min="0" max="1" step="0.05" value="0.7"></label>
+          </div>
+          <div class="profile-cursor" id="profile-cursor" aria-hidden="true" hidden></div>
         </section>
 
         <section class="profile-not-found" id="profile-not-found" aria-live="polite" hidden>

@@ -36,9 +36,275 @@ const usernameInput = document.querySelector("#username");
 const availability = document.querySelector("#username-availability");
 const linkEditorList = document.querySelector("#link-editor-list");
 const MAX_PROFILE_LINKS = 12;
+const MEDIA_DB_NAME = "halo.profile-media.v1";
+const MEDIA_STORE_NAME = "assets";
+const MAX_CLOUD_MEDIA_BYTES = 50 * 1024 * 1024;
+const cloudConfig = window.HALO_SUPABASE_CONFIG;
+const cloudConfigIsIncomplete = Boolean(cloudConfig?.url || cloudConfig?.anonKey) &&
+  (!cloudConfig?.url || !cloudConfig?.anonKey);
+const supabaseClient = cloudConfig?.url && cloudConfig?.anonKey && window.supabase?.createClient
+  ? window.supabase.createClient(cloudConfig.url, cloudConfig.anonKey)
+  : null;
+const cloudMediaBucket = cloudConfig?.mediaBucket || "halo-media";
 let currentAccount = null;
+let currentCloudUserId = null;
 let draggedLinkIndex = null;
 let isDemoMode = false;
+let profileMediaUrls = new Set();
+let profileCursorUrl = "";
+let linkObjectUrls = new Set();
+let profileRenderId = 0;
+let cloudSaveTimer = null;
+let cloudSaveQueue = Promise.resolve();
+
+function cloudSignupSettings(account) {
+  return {
+    bio: account.bio,
+    location: account.location,
+    links: account.links.map((link) => ({
+      label: link.label,
+      url: link.url,
+      iconUrl: safeMediaUrl(link.iconUrl) || ""
+    })),
+    accent: account.accent,
+    background: account.background,
+    font: account.font,
+    is_public: account.public,
+    avatar_url: safeMediaUrl(account.avatar) || "",
+    layout_mode: account.layoutMode,
+    background_url: safeMediaUrl(account.backgroundUrl) || "",
+    background_kind: account.backgroundKind,
+    overlay_opacity: account.overlayOpacity,
+    audio_url: safeMediaUrl(account.audioUrl) || "",
+    audio_loop: account.audioLoop,
+    cursor_url: safeMediaUrl(account.cursorUrl) || "",
+    cursor_preset: account.cursorPreset,
+    cursor_size: account.cursorSize,
+    cursor_hotspot_x: account.cursorHotspotX,
+    cursor_hotspot_y: account.cursorHotspotY
+  };
+}
+
+function accountFromCloudRow(row, email = "") {
+  if (!row) return null;
+  const links = Array.isArray(row.links) ? row.links.map((link) => ({
+    label: typeof link.label === "string" ? link.label : "",
+    url: typeof link.url === "string" ? link.url : "",
+    iconUrl: typeof link.iconUrl === "string" ? link.iconUrl : ""
+  })) : [];
+  return normalizeAccount({
+    cloudUserId: row.id,
+    name: row.name,
+    username: row.username,
+    email,
+    bio: row.bio,
+    location: row.location,
+    links,
+    accent: row.accent,
+    background: row.background,
+    font: row.font,
+    public: row.is_public,
+    avatar: row.avatar_url,
+    createdAt: row.created_at,
+    layoutMode: row.layout_mode,
+    backgroundUrl: row.background_url,
+    backgroundKind: row.background_kind,
+    overlayOpacity: row.overlay_opacity,
+    audioUrl: row.audio_url,
+    audioLoop: row.audio_loop,
+    cursorUrl: row.cursor_url,
+    cursorPreset: row.cursor_preset,
+    cursorSize: row.cursor_size,
+    cursorHotspotX: row.cursor_hotspot_x,
+    cursorHotspotY: row.cursor_hotspot_y
+  });
+}
+
+function cloudProfileValues(account, userId) {
+  return {
+    id: userId,
+    username: account.username,
+    name: account.name,
+    bio: account.bio,
+    location: account.location,
+    links: account.links.map((link) => ({
+      label: link.label,
+      url: link.url,
+      iconUrl: safeMediaUrl(link.iconUrl) || ""
+    })),
+    accent: account.accent,
+    background: account.background,
+    font: account.font,
+    is_public: account.public,
+    avatar_url: safeMediaUrl(account.avatar) || "",
+    layout_mode: account.layoutMode,
+    background_url: safeMediaUrl(account.backgroundUrl) || "",
+    background_kind: account.backgroundKind,
+    overlay_opacity: account.overlayOpacity,
+    audio_url: safeMediaUrl(account.audioUrl) || "",
+    audio_loop: account.audioLoop,
+    cursor_url: safeMediaUrl(account.cursorUrl) || "",
+    cursor_preset: account.cursorPreset,
+    cursor_size: account.cursorSize,
+    cursor_hotspot_x: account.cursorHotspotX,
+    cursor_hotspot_y: account.cursorHotspotY
+  };
+}
+
+async function loadCloudProfile(userId, includePrivate = true) {
+  let query = supabaseClient.from("profiles").select("*").eq("id", userId);
+  if (!includePrivate) query = query.eq("is_public", true);
+  const { data, error } = await query.maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+async function loadPublicCloudProfile(username) {
+  const { data, error } = await supabaseClient.from("profiles")
+    .select("*")
+    .eq("username", username)
+    .eq("is_public", true)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+function queueCloudProfileSave() {
+  if (!supabaseClient || !currentCloudUserId || !currentAccount) return;
+  clearTimeout(cloudSaveTimer);
+  setDashboardStatus("Syncing profile to your account…");
+  cloudSaveTimer = setTimeout(() => {
+    flushCloudProfileSave().catch((error) => {
+      setDashboardStatus(error instanceof Error ? `Cloud sync failed: ${error.message}` : "Cloud sync failed.", true);
+    });
+  }, 500);
+}
+
+function flushCloudProfileSave() {
+  if (!supabaseClient || !currentCloudUserId || !currentAccount) return Promise.resolve();
+  clearTimeout(cloudSaveTimer);
+  const userId = currentCloudUserId;
+  const profile = cloudProfileValues(currentAccount, currentCloudUserId);
+  cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(async () => {
+    const { error } = await supabaseClient.from("profiles").update(profile).eq("id", userId).select("id").single();
+    if (error) throw error;
+    if (currentCloudUserId === userId) {
+      setDashboardStatus("Your profile and media are synced for access on other devices.");
+    }
+  });
+  return cloudSaveQueue;
+}
+
+async function uploadCloudMedia(file) {
+  if (!supabaseClient || !currentCloudUserId) {
+    throw new Error("Sign in to your cloud account before uploading media.");
+  }
+  if (file.size > MAX_CLOUD_MEDIA_BYTES) {
+    throw new Error("This file exceeds the 50 MB cloud upload limit. Choose a smaller file or use a media URL.");
+  }
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-100) || "upload";
+  const path = `${currentCloudUserId}/${crypto.randomUUID()}-${safeName}`;
+  const { data, error } = await supabaseClient.storage.from(cloudMediaBucket).upload(path, file, {
+    cacheControl: "3600",
+    contentType: file.type || "application/octet-stream",
+    upsert: false
+  });
+  if (error) throw error;
+  return supabaseClient.storage.from(cloudMediaBucket).getPublicUrl(data.path).data.publicUrl;
+}
+
+async function deleteCloudMedia(mediaUrl) {
+  if (!supabaseClient || !mediaUrl) return;
+  const url = new URL(mediaUrl);
+  const prefix = `/storage/v1/object/public/${cloudMediaBucket}/`;
+  const prefixIndex = url.pathname.indexOf(prefix);
+  if (prefixIndex < 0) return;
+  const path = decodeURIComponent(url.pathname.slice(prefixIndex + prefix.length));
+  const { error } = await supabaseClient.storage.from(cloudMediaBucket).remove([path]);
+  if (error) throw error;
+}
+
+function openMediaDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(MEDIA_DB_NAME, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(MEDIA_STORE_NAME, { keyPath: "id" });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error("Browser media storage is unavailable."));
+  });
+}
+
+async function storeMedia(file) {
+  const db = await openMediaDatabase();
+  const id = crypto.randomUUID();
+  await new Promise((resolve, reject) => {
+    const transaction = db.transaction(MEDIA_STORE_NAME, "readwrite");
+    transaction.objectStore(MEDIA_STORE_NAME).put({ id, blob: file, name: file.name, type: file.type });
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => reject(transaction.error || new Error("Couldn’t save this file in browser storage."));
+    transaction.onabort = () => reject(transaction.error || new Error("Couldn’t save this file in browser storage."));
+  }).finally(() => db.close());
+  return id;
+}
+
+async function readMedia(id) {
+  if (typeof id !== "string" || !id) return null;
+  const db = await openMediaDatabase();
+  return new Promise((resolve, reject) => {
+    const request = db.transaction(MEDIA_STORE_NAME, "readonly").objectStore(MEDIA_STORE_NAME).get(id);
+    request.onsuccess = () => resolve(request.result?.blob instanceof Blob ? request.result.blob : null);
+    request.onerror = () => reject(request.error || new Error("Couldn’t read this file from browser storage."));
+    request.transaction.oncomplete = () => db.close();
+    request.transaction.onerror = () => db.close();
+    request.transaction.onabort = () => db.close();
+  });
+}
+
+async function deleteMedia(id) {
+  if (typeof id !== "string" || !id) return;
+  const db = await openMediaDatabase();
+  await new Promise((resolve, reject) => {
+    const transaction = db.transaction(MEDIA_STORE_NAME, "readwrite");
+    transaction.objectStore(MEDIA_STORE_NAME).delete(id);
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => reject(transaction.error || new Error("Couldn’t remove the old media file."));
+    transaction.onabort = () => reject(transaction.error || new Error("Couldn’t remove the old media file."));
+  }).finally(() => db.close());
+}
+
+function newObjectUrl(blob) {
+  return URL.createObjectURL(blob);
+}
+
+function releaseProfileMediaUrls() {
+  profileMediaUrls.forEach((url) => URL.revokeObjectURL(url));
+  profileMediaUrls.clear();
+  if (profileCursorUrl) URL.revokeObjectURL(profileCursorUrl);
+  profileCursorUrl = "";
+}
+
+function clearPublishedExperience() {
+  const video = document.querySelector("#profile-background-video");
+  const image = document.querySelector("#profile-background-image");
+  const audio = document.querySelector("#profile-audio");
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  video.hidden = true;
+  image.removeAttribute("src");
+  image.hidden = true;
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  document.querySelector("#profile-audio-pill").hidden = true;
+  document.querySelector("#profile-cursor").hidden = true;
+  profilePanel.classList.remove("has-custom-cursor");
+  releaseProfileMediaUrls();
+}
+
+function releaseLinkObjectUrls() {
+  linkObjectUrls.forEach((url) => URL.revokeObjectURL(url));
+  linkObjectUrls.clear();
+}
 
 function getAccounts() {
   const stored = localStorage.getItem(STORAGE_KEY);
@@ -89,7 +355,7 @@ function switchTab(tab) {
   clearMessage();
 }
 
-function usernameStatus(value) {
+function usernameStatus(value, checkLocalAccounts = true) {
   const username = value.trim().toLowerCase();
   if (!username) return { valid: false, text: "" };
   if (!/^[a-z0-9_]{3,20}$/.test(username)) {
@@ -98,7 +364,7 @@ function usernameStatus(value) {
   if (RESERVED_USERNAMES.has(username)) {
     return { valid: false, text: "That username is reserved. Try another." };
   }
-  if (getAccounts().some((account) => account.username === username)) {
+  if (checkLocalAccounts && getAccounts().some((account) => account.username === username)) {
     return { valid: false, text: "That name is already claimed in this browser." };
   }
   return { valid: true, text: "Lovely choice — it’s available." };
@@ -137,6 +403,9 @@ function randomSalt() {
 }
 
 function normalizeAccount(account) {
+  const cursorSize = Number.isFinite(Number(account.cursorSize))
+    ? Math.max(12, Math.min(96, Number(account.cursorSize)))
+    : 32;
   return {
     ...account,
     name: typeof account.name === "string" ? account.name.slice(0, 40) : "Halo user",
@@ -147,14 +416,32 @@ function normalizeAccount(account) {
     links: Array.isArray(account.links)
       ? account.links.slice(0, MAX_PROFILE_LINKS).filter((link) => link && typeof link === "object").map((link) => ({
           label: typeof link.label === "string" ? link.label.slice(0, 50) : "",
-          url: typeof link.url === "string" ? link.url.slice(0, 2048) : ""
+          url: typeof link.url === "string" ? link.url.slice(0, 2048) : "",
+          iconAsset: typeof link.iconAsset === "string" ? link.iconAsset : "",
+          iconUrl: typeof link.iconUrl === "string" && safeMediaUrl(link.iconUrl) ? link.iconUrl : ""
         }))
       : [],
     accent: typeof account.accent === "string" && /^#[\da-f]{6}$/i.test(account.accent) ? account.accent : "#b89af3",
     background: typeof account.background === "string" && /^#[\da-f]{6}$/i.test(account.background) ? account.background : "#29243a",
     font: ["manrope", "dm-sans", "serif"].includes(account.font) ? account.font : "manrope",
     public: account.public !== false,
-    avatar: isSafeAvatar(account.avatar) ? account.avatar : ""
+    avatar: typeof account.avatar === "string" && (isSafeAvatar(account.avatar) || safeMediaUrl(account.avatar))
+      ? account.avatar
+      : "",
+    layoutMode: account.layoutMode === "bleed" ? "bleed" : "panel",
+    backgroundAsset: typeof account.backgroundAsset === "string" ? account.backgroundAsset : "",
+    backgroundUrl: typeof account.backgroundUrl === "string" ? account.backgroundUrl.slice(0, 2048) : "",
+    backgroundKind: account.backgroundKind === "video" ? "video" : "image",
+    overlayOpacity: Number.isFinite(Number(account.overlayOpacity)) ? Math.max(0, Math.min(80, Number(account.overlayOpacity))) : 35,
+    audioAsset: typeof account.audioAsset === "string" ? account.audioAsset : "",
+    audioUrl: typeof account.audioUrl === "string" ? account.audioUrl.slice(0, 2048) : "",
+    audioLoop: account.audioLoop !== false,
+    cursorAsset: typeof account.cursorAsset === "string" ? account.cursorAsset : "",
+    cursorUrl: typeof account.cursorUrl === "string" ? account.cursorUrl.slice(0, 2048) : "",
+    cursorPreset: ["default", "sparkle", "crosshair", "pointer"].includes(account.cursorPreset) ? account.cursorPreset : "default",
+    cursorSize,
+    cursorHotspotX: Number.isFinite(Number(account.cursorHotspotX)) ? Math.max(0, Math.min(cursorSize, Number(account.cursorHotspotX))) : 0,
+    cursorHotspotY: Number.isFinite(Number(account.cursorHotspotY)) ? Math.max(0, Math.min(cursorSize, Number(account.cursorHotspotY))) : 0
   };
 }
 
@@ -162,6 +449,10 @@ function isSafeAvatar(value) {
   return typeof value === "string" &&
     value.length <= 150000 &&
     /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(value);
+}
+
+function isAvatarSource(value) {
+  return isSafeAvatar(value) || Boolean(safeMediaUrl(value));
 }
 
 function safeExternalUrl(value) {
@@ -175,8 +466,19 @@ function safeExternalUrl(value) {
   }
 }
 
+function safeMediaUrl(value) {
+  if (typeof value !== "string" || value.length > 2048) return null;
+  try {
+    const url = new URL(value.trim());
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 function setAvatar(image, initial, account) {
-  if (isSafeAvatar(account.avatar)) {
+  if (isAvatarSource(account.avatar)) {
     image.src = account.avatar;
     image.hidden = false;
     initial.hidden = true;
@@ -212,8 +514,35 @@ function createLinkCard(link, url, className = "profile-link-card") {
 
   const icon = document.createElement("span");
   icon.className = "profile-link-icon";
-  icon.textContent = linkIcon(url);
   icon.setAttribute("aria-hidden", "true");
+  if (link.iconAsset) {
+    readMedia(link.iconAsset).then((blob) => {
+      if (!blob || !icon.isConnected) return;
+      const objectUrl = newObjectUrl(blob);
+      linkObjectUrls.add(objectUrl);
+      const image = document.createElement("img");
+      image.alt = "";
+      image.onload = () => icon.replaceChildren(image);
+      image.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        icon.textContent = linkIcon(url);
+      };
+      image.src = objectUrl;
+    }).catch(() => {
+      icon.textContent = linkIcon(url);
+    });
+  } else if (safeMediaUrl(link.iconUrl)) {
+    const image = document.createElement("img");
+    image.alt = "";
+    image.onerror = () => {
+      icon.replaceChildren();
+      icon.textContent = linkIcon(url);
+    };
+    image.src = safeMediaUrl(link.iconUrl);
+    icon.append(image);
+  } else {
+    icon.textContent = linkIcon(url);
+  }
 
   const label = document.createElement("span");
   label.className = "profile-link-label";
@@ -229,6 +558,7 @@ function createLinkCard(link, url, className = "profile-link-card") {
 }
 
 function renderLinkCards(container, emptyState, links) {
+  releaseLinkObjectUrls();
   container.replaceChildren();
   const safeLinks = links
     .filter((link) => link && typeof link.label === "string" && link.label.trim())
@@ -246,7 +576,9 @@ function updateProfileText(account, prefix) {
   document.querySelector(`#${prefix}-handle`).textContent = `@${account.username}`;
   document.querySelector(`#${prefix}-bio`).textContent = account.bio.trim() || "Your little story will show up here.";
   if (prefix === "profile") {
-    document.querySelector("#profile-location").lastChild.textContent = ` ${account.location.trim() || "Location not added yet"}`;
+    const location = document.querySelector("#profile-location");
+    location.lastChild.textContent = account.location.trim() ? ` ${account.location.trim()}` : "";
+    location.hidden = !account.location.trim();
   } else {
     document.querySelector("#preview-location-text").textContent = account.location.trim() || "Location not added yet";
   }
@@ -264,6 +596,9 @@ function renderDashboardPreview(account) {
 }
 
 function renderPublicProfile(account) {
+  clearPublishedExperience();
+  document.querySelector("#profile-audio").muted = false;
+  const renderId = ++profileRenderId;
   updateProfileText(account, "profile");
   setAvatar(
     document.querySelector("#profile-avatar-image"),
@@ -271,6 +606,7 @@ function renderPublicProfile(account) {
     account
   );
   applyProfileTheme(document.querySelector("#profile-card"), account);
+  applyProfileTheme(profilePanel, account);
   const count = renderLinkCards(
     document.querySelector("#profile-link-list"),
     document.querySelector("#profile-empty-links"),
@@ -279,12 +615,140 @@ function renderPublicProfile(account) {
   document.querySelector("#profile-empty-links").textContent = count
     ? ""
     : "Favorite links will find a home here soon.";
+  configurePublishedExperience(account, renderId);
+}
+
+async function configurePublishedExperience(account, renderId) {
+  const profile = document.querySelector("#public-profile");
+  const backdrop = document.querySelector("#profile-backdrop");
+  const image = document.querySelector("#profile-background-image");
+  const video = document.querySelector("#profile-background-video");
+  const scrim = document.querySelector("#profile-scrim");
+  profile.classList.toggle("is-bleed", account.layoutMode === "bleed");
+  scrim.style.opacity = String(account.overlayOpacity / 100);
+  image.hidden = true;
+  image.removeAttribute("src");
+  video.hidden = true;
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+  const mediaUrl = safeMediaUrl(account.backgroundUrl);
+  if (account.backgroundAsset) {
+    try {
+      const blob = await readMedia(account.backgroundAsset);
+      if (renderId !== profileRenderId) return;
+      if (!blob) throw new Error("The saved background file is missing from this browser.");
+      const objectUrl = newObjectUrl(blob);
+      profileMediaUrls.add(objectUrl);
+      if (account.backgroundKind === "video") {
+        video.src = objectUrl;
+        video.hidden = false;
+        video.play().catch(() => {});
+      } else {
+        image.src = objectUrl;
+        image.hidden = false;
+      }
+    } catch (error) {
+      setDashboardStatus(error instanceof Error ? error.message : "Couldn’t load the background.", true);
+    }
+  } else if (mediaUrl) {
+    const isVideo = /\.(mp4|webm)(?:$|[?#])/i.test(mediaUrl);
+    if (isVideo) {
+      video.src = mediaUrl;
+      video.hidden = false;
+      video.play().catch(() => {});
+    } else {
+      image.src = mediaUrl;
+      image.hidden = false;
+    }
+  }
+
+  const audio = document.querySelector("#profile-audio");
+  const audioPill = document.querySelector("#profile-audio-pill");
+  audio.pause();
+  audio.removeAttribute("src");
+  audio.load();
+  audio.dataset.objectUrl = "";
+  audio.loop = account.audioLoop;
+  audio.volume = Number(document.querySelector("#audio-volume").value);
+  let audioSource = safeMediaUrl(account.audioUrl);
+  if (account.audioAsset) {
+    try {
+      const blob = await readMedia(account.audioAsset);
+      if (renderId !== profileRenderId) return;
+      if (!blob) throw new Error("The saved audio file is missing from this browser.");
+      const audioUrl = newObjectUrl(blob);
+      profileMediaUrls.add(audioUrl);
+      audio.dataset.objectUrl = audioUrl;
+      audioSource = audioUrl;
+    } catch (error) {
+      setDashboardStatus(error instanceof Error ? error.message : "Couldn’t load the audio track.", true);
+    }
+  }
+  if (audioSource) {
+    audio.src = audioSource;
+    audioPill.hidden = false;
+  } else {
+    audioPill.hidden = true;
+  }
+
+  await configurePublishedCursor(account, renderId);
+}
+
+async function configurePublishedCursor(account, renderId) {
+  const profile = document.querySelector("#public-profile");
+  const cursor = document.querySelector("#profile-cursor");
+  cursor.replaceChildren();
+  cursor.className = "profile-cursor";
+  cursor.style.width = `${account.cursorSize}px`;
+  cursor.style.height = `${account.cursorSize}px`;
+  cursor.style.setProperty("--cursor-hotspot-x", `${account.cursorHotspotX}px`);
+  cursor.style.setProperty("--cursor-hotspot-y", `${account.cursorHotspotY}px`);
+  if (account.cursorAsset || safeMediaUrl(account.cursorUrl)) {
+    let source = safeMediaUrl(account.cursorUrl);
+    if (account.cursorAsset) {
+      try {
+        const blob = await readMedia(account.cursorAsset);
+        if (renderId !== profileRenderId) return;
+        if (!blob) throw new Error("The saved cursor image is missing from this browser.");
+        profileCursorUrl = newObjectUrl(blob);
+        source = profileCursorUrl;
+      } catch (error) {
+        setDashboardStatus(error instanceof Error ? error.message : "Couldn’t load the cursor image.", true);
+      }
+    }
+    if (source) {
+      const image = document.createElement("img");
+      image.alt = "";
+      image.onerror = () => {
+        profile.classList.remove("has-custom-cursor");
+        cursor.hidden = true;
+        if (profileCursorUrl) URL.revokeObjectURL(profileCursorUrl);
+        profileCursorUrl = "";
+      };
+      image.src = source;
+      cursor.append(image);
+      cursor.hidden = false;
+      profile.classList.add("has-custom-cursor");
+      return;
+    }
+  }
+  if (account.cursorPreset !== "default") {
+    cursor.textContent = account.cursorPreset === "sparkle" ? "✦" : account.cursorPreset === "crosshair" ? "⊕" : "↗";
+    cursor.style.fontSize = `${account.cursorSize}px`;
+    cursor.hidden = false;
+    profile.classList.add("has-custom-cursor");
+  } else {
+    cursor.hidden = true;
+  }
 }
 
 function currentEditorLinks() {
   return Array.from(linkEditorList.querySelectorAll(".link-editor-row")).map((row) => ({
     label: row.querySelector("[data-link-label]").value.slice(0, 50),
-    url: row.querySelector("[data-link-url]").value.trim().slice(0, 2048)
+    url: row.querySelector("[data-link-url]").value.trim().slice(0, 2048),
+    iconAsset: row.dataset.iconAsset || "",
+    iconUrl: row.dataset.iconUrl || ""
   }));
 }
 
@@ -333,13 +797,29 @@ function renderLinkEditor(links) {
     urlInput.dataset.linkUrl = "";
     urlInput.setAttribute("aria-label", "Secure link URL");
 
+    const iconInput = document.createElement("input");
+    iconInput.className = "file-input link-icon-input";
+    iconInput.type = "file";
+    iconInput.accept = "image/*,.tif,.tiff,.heic,.heif,.raw,.dng,.cr2,.nef,.arw";
+    iconInput.setAttribute("aria-label", "Upload a link emblem");
+    iconInput.dataset.linkEmblem = "";
+    iconInput.title = link.iconAsset ? "Replace link emblem" : "Import a link emblem";
+    const removeIcon = document.createElement("button");
+    removeIcon.className = "remove-avatar-button";
+    removeIcon.type = "button";
+    removeIcon.dataset.removeLinkEmblem = "";
+    removeIcon.textContent = link.iconAsset || link.iconUrl ? "Remove emblem" : "No emblem added";
+    removeIcon.disabled = !link.iconAsset && !link.iconUrl;
+
     const error = document.createElement("span");
     error.className = "link-url-error";
     error.textContent = urlInput.value && !safeExternalUrl(urlInput.value)
       ? "Use a secure https:// link."
       : "";
 
-    fields.append(labelInput, urlInput, error);
+    fields.append(labelInput, urlInput, iconInput, removeIcon, error);
+    row.dataset.iconAsset = link.iconAsset || "";
+    row.dataset.iconUrl = link.iconUrl || "";
 
     const controls = document.createElement("div");
     controls.className = "link-row-controls";
@@ -379,7 +859,8 @@ function setDashboardStatus(text, isError = false) {
 }
 
 function saveProfilePatch(patch) {
-  if (!currentAccount) return;
+  if (!currentAccount) return false;
+  const previousAccount = currentAccount;
   const cleanPatch = {};
   const textLimits = { name: 40, bio: 180, location: 60 };
 
@@ -394,34 +875,81 @@ function saveProfilePatch(patch) {
       cleanPatch.public = value;
     } else if (key === "font" && ["manrope", "dm-sans", "serif"].includes(value)) {
       cleanPatch.font = value;
-    } else if (key === "avatar" && (value === "" || isSafeAvatar(value))) {
+    } else if (key === "avatar" && (value === "" || isAvatarSource(value))) {
       cleanPatch.avatar = value;
+    } else if (["backgroundAsset", "audioAsset", "cursorAsset"].includes(key) && typeof value === "string") {
+      cleanPatch[key] = value;
+    } else if (["backgroundUrl", "audioUrl", "cursorUrl"].includes(key) && typeof value === "string" && (value === "" || safeMediaUrl(value))) {
+      cleanPatch[key] = value.trim().slice(0, 2048);
+    } else if (key === "backgroundKind" && ["image", "video"].includes(value)) {
+      cleanPatch.backgroundKind = value;
+    } else if (key === "layoutMode" && ["panel", "bleed"].includes(value)) {
+      cleanPatch.layoutMode = value;
+    } else if (key === "overlayOpacity" && Number.isFinite(Number(value))) {
+      cleanPatch.overlayOpacity = Math.max(0, Math.min(80, Number(value)));
+    } else if (key === "audioLoop" && typeof value === "boolean") {
+      cleanPatch.audioLoop = value;
+    } else if (key === "cursorPreset" && ["default", "sparkle", "crosshair", "pointer"].includes(value)) {
+      cleanPatch.cursorPreset = value;
+    } else if (["cursorSize", "cursorHotspotX", "cursorHotspotY"].includes(key) && Number.isFinite(Number(value))) {
+      const hotspotLimit = cleanPatch.cursorSize ?? currentAccount.cursorSize;
+      const limits = { cursorSize: [12, 96], cursorHotspotX: [0, hotspotLimit], cursorHotspotY: [0, hotspotLimit] };
+      cleanPatch[key] = Math.max(limits[key][0], Math.min(limits[key][1], Number(value)));
     } else if (key === "links" && Array.isArray(value)) {
       cleanPatch.links = value.slice(0, MAX_PROFILE_LINKS).map((link) => ({
         label: typeof link.label === "string" ? link.label.slice(0, 50) : "",
-        url: typeof link.url === "string" ? link.url.trim().slice(0, 2048) : ""
+        url: typeof link.url === "string" ? link.url.trim().slice(0, 2048) : "",
+        iconAsset: typeof link.iconAsset === "string" ? link.iconAsset : "",
+        iconUrl: typeof link.iconUrl === "string" && safeMediaUrl(link.iconUrl) ? link.iconUrl : ""
       }));
     } else {
       setDashboardStatus("That change couldn’t be saved. Check the value and try again.", true);
-      return;
+      return false;
     }
   }
 
-  currentAccount = { ...currentAccount, ...cleanPatch };
-  renderDashboardPreview(currentAccount);
+  if (cleanPatch.cursorSize !== undefined) {
+    for (const key of ["cursorHotspotX", "cursorHotspotY"]) {
+      cleanPatch[key] = Math.min(cleanPatch[key] ?? previousAccount[key], cleanPatch.cursorSize);
+    }
+  }
+  const updatedAccount = { ...currentAccount, ...cleanPatch };
   if (isDemoMode) {
+    currentAccount = updatedAccount;
+    renderDashboardPreview(currentAccount);
     setDashboardStatus("Demo changes are temporary; nothing is saved or published.");
-    return;
+    return true;
+  }
+  if (supabaseClient && currentCloudUserId) {
+    currentAccount = updatedAccount;
+    renderDashboardPreview(currentAccount);
+    queueCloudProfileSave();
+    return true;
   }
   try {
     const accounts = getAccounts();
-    const accountIndex = accounts.findIndex((account) => account.email === currentAccount.email);
+    const accountIndex = accounts.findIndex((account) => account.email === previousAccount.email);
     if (accountIndex < 0) throw new Error("Your local account could not be found.");
     accounts[accountIndex] = { ...accounts[accountIndex], ...cleanPatch };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts));
+    currentAccount = updatedAccount;
+    renderDashboardPreview(currentAccount);
     setDashboardStatus("Your changes are saved in this browser.");
+    const retainedAssets = new Set(accounts.flatMap((account) => [
+      account.backgroundAsset, account.audioAsset, account.cursorAsset,
+      ...(Array.isArray(account.links) ? account.links.map((link) => link.iconAsset) : [])
+    ]).filter(Boolean));
+    const removedAssets = [
+      previousAccount.backgroundAsset, previousAccount.audioAsset, previousAccount.cursorAsset,
+      ...previousAccount.links.map((link) => link.iconAsset)
+    ].filter((id) => id && !retainedAssets.has(id));
+    Promise.all(removedAssets.map(deleteMedia)).catch((error) => {
+      setDashboardStatus(error instanceof Error ? error.message : "Couldn’t remove replaced media.", true);
+    });
+    return true;
   } catch (error) {
     setDashboardStatus(error instanceof Error ? error.message : "Couldn’t save your changes.", true);
+    return false;
   }
 }
 
@@ -467,8 +995,11 @@ async function convertAvatar(file) {
 }
 
 function showDashboard(account, demo = false) {
+  profileRenderId += 1;
+  clearPublishedExperience();
   currentAccount = normalizeAccount(account);
   isDemoMode = demo;
+  currentCloudUserId = !demo && typeof currentAccount.cloudUserId === "string" ? currentAccount.cloudUserId : null;
   document.title = "halo — your corner of the internet";
   introPanel.hidden = true;
   authPanel.hidden = true;
@@ -478,20 +1009,25 @@ function showDashboard(account, demo = false) {
   profileNotFoundPanel.hidden = true;
   mainContent.classList.remove("is-profile");
   mainContent.classList.add("is-dashboard");
+  document.body.classList.remove("has-public-profile");
   document.querySelector("#profile-preview-link").href = `?username=${encodeURIComponent(account.username)}`;
   document.querySelector("#profile-preview-link").textContent = isDemoMode
     ? "Preview sample page ↗"
     : "View public page ↗";
   document.querySelector(".dashboard-intro").textContent = isDemoMode
     ? "Try the controls and watch your sample page come to life."
-    : "Shape your little corner. Changes save in this browser as you go.";
+    : currentCloudUserId
+      ? "Shape your little corner. Profile edits and uploaded media sync across your devices."
+      : "Shape your little corner. Changes save in this browser as you go.";
   document.querySelector(".preview-help").textContent = isDemoMode
     ? "This sample is just for exploring. Your edits reset when you leave."
     : "This preview updates as you edit. Your page opens in a new tab.";
   document.querySelector("#signout-button").textContent = isDemoMode ? "Exit demo" : "Sign out";
   setDashboardStatus(isDemoMode
     ? "Demo changes are temporary; nothing is saved or published."
-    : "Your changes are saved in this browser.");
+    : currentCloudUserId
+      ? "Your profile and media are stored in your cloud account."
+      : "Your changes are saved in this browser.");
   document.querySelector("#edit-name").value = currentAccount.name;
   document.querySelector("#edit-username").value = currentAccount.username;
   document.querySelector("#edit-bio").value = currentAccount.bio;
@@ -502,6 +1038,20 @@ function showDashboard(account, demo = false) {
   document.querySelector("#edit-font").value = currentAccount.font;
   document.querySelector("#edit-avatar").value = "";
   document.querySelector("#edit-public").checked = currentAccount.public;
+  document.querySelector("#edit-layout").value = currentAccount.layoutMode;
+  document.querySelector("#edit-background-url").value = currentAccount.backgroundUrl;
+  document.querySelector("#edit-overlay").value = String(currentAccount.overlayOpacity);
+  document.querySelector("#overlay-value").textContent = `${currentAccount.overlayOpacity}%`;
+  document.querySelector("#edit-cursor-preset").value = currentAccount.cursorPreset;
+  document.querySelector("#edit-cursor-url").value = currentAccount.cursorUrl;
+  document.querySelector("#edit-cursor-size").value = String(currentAccount.cursorSize);
+  document.querySelector("#edit-cursor-hotspot-x").value = String(currentAccount.cursorHotspotX);
+  document.querySelector("#edit-cursor-hotspot-y").value = String(currentAccount.cursorHotspotY);
+  document.querySelector("#edit-audio-url").value = currentAccount.audioUrl;
+  document.querySelector("#edit-audio-loop").checked = currentAccount.audioLoop;
+  document.querySelector("#edit-background-file").value = "";
+  document.querySelector("#edit-cursor-file").value = "";
+  document.querySelector("#edit-audio-file").value = "";
   document.querySelector("#active-link-count").textContent = String(renderLinkCards(document.querySelector("#preview-link-list"), null, currentAccount.links));
   document.querySelector("#profile-created").textContent = typeof currentAccount.createdAt === "string" ? new Date(currentAccount.createdAt).toLocaleDateString() : "Not set";
   renderLinkEditor(currentAccount.links);
@@ -516,13 +1066,19 @@ function showPublicProfile(account) {
   profilePanel.hidden = false;
   mainContent.classList.remove("is-dashboard");
   mainContent.classList.add("is-profile");
+  document.body.classList.add("has-public-profile");
   currentAccount = normalizeAccount(account);
+  currentCloudUserId = null;
+  profilePanel.classList.toggle("is-demo-profile", isDemoMode);
   renderPublicProfile(currentAccount);
   document.title = `${currentAccount.name} on halo`;
 }
 
 function showProfileNotFound(detail) {
+  profileRenderId += 1;
+  clearPublishedExperience();
   currentAccount = null;
+  currentCloudUserId = null;
   introPanel.hidden = true;
   authPanel.hidden = true;
   dashboardPanel.hidden = true;
@@ -530,12 +1086,14 @@ function showProfileNotFound(detail) {
   profileNotFoundPanel.hidden = false;
   mainContent.classList.remove("is-dashboard");
   mainContent.classList.add("is-profile");
+  document.body.classList.remove("has-public-profile");
   if (detail) {
     profileNotFoundPanel.querySelector("p").textContent = detail;
   }
 }
 
 function saveSession(account) {
+  currentCloudUserId = null;
   sessionStorage.setItem(SESSION_KEY, account.email);
   showDashboard(account);
 }
@@ -573,6 +1131,44 @@ document.querySelector(".profile-home-link").addEventListener("click", (event) =
   showDashboard(currentAccount, true);
   document.querySelector("#dashboard-title").focus();
 });
+document.querySelector("#audio-toggle").addEventListener("click", async () => {
+  const audio = document.querySelector("#profile-audio");
+  const button = document.querySelector("#audio-toggle");
+  if (audio.paused) {
+    try {
+      await audio.play();
+      button.textContent = "Ⅱ";
+      button.setAttribute("aria-label", "Pause audio");
+    } catch {
+      button.textContent = "▶";
+      button.setAttribute("aria-label", "Play audio");
+    }
+  } else {
+    audio.pause();
+    button.textContent = "▶";
+    button.setAttribute("aria-label", "Play audio");
+  }
+});
+document.querySelector("#audio-mute").addEventListener("click", () => {
+  const audio = document.querySelector("#profile-audio");
+  audio.muted = !audio.muted;
+  document.querySelector("#audio-mute").textContent = audio.muted ? "×" : "♫";
+  document.querySelector("#audio-mute").setAttribute("aria-label", audio.muted ? "Unmute audio" : "Mute audio");
+});
+document.querySelector("#audio-volume").addEventListener("input", (event) => {
+  document.querySelector("#profile-audio").volume = Number(event.target.value);
+});
+document.querySelector("#profile-audio").addEventListener("ended", () => {
+  document.querySelector("#audio-toggle").textContent = "▶";
+  document.querySelector("#audio-toggle").setAttribute("aria-label", "Play audio");
+});
+document.querySelector("#public-profile").addEventListener("pointermove", (event) => {
+  const profile = document.querySelector("#public-profile");
+  const cursor = document.querySelector("#profile-cursor");
+  if (!profile.classList.contains("has-custom-cursor") || event.pointerType !== "mouse") return;
+  cursor.style.left = `${event.clientX}px`;
+  cursor.style.top = `${event.clientY}px`;
+});
 usernameInput.addEventListener("input", announceUsernameStatus);
 
 profileEditor.addEventListener("submit", (event) => event.preventDefault());
@@ -582,7 +1178,217 @@ profileEditor.addEventListener("input", (event) => {
   if (field === "bio") {
     document.querySelector("#bio-count").textContent = `${event.target.value.length} / 180`;
   }
-  saveProfilePatch({ [field]: event.target.value });
+  if (event.target.type === "number" && event.target.value === "") return;
+  const value = event.target.type === "checkbox"
+    ? event.target.checked
+    : event.target.type === "number" || event.target.type === "range"
+      ? Number(event.target.value)
+      : event.target.value;
+  if (field === "overlayOpacity") document.querySelector("#overlay-value").textContent = `${value}%`;
+  saveProfilePatch({ [field]: value });
+});
+
+async function saveUploadedMedia(file, type) {
+  const status = document.querySelector("#media-status");
+  const cloudUpload = Boolean(supabaseClient && currentCloudUserId);
+  status.textContent = cloudUpload ? `Uploading ${file.name}…` : `Saving ${file.name} in this browser…`;
+  status.classList.remove("is-error");
+  try {
+    if (cloudUpload) {
+      if (type === "avatar" && file.size > 2 * 1024 * 1024) {
+        throw new Error("Choose a profile photo smaller than 2 MB.");
+      }
+      const url = await uploadCloudMedia(file);
+      const patch = {};
+      if (type === "background") {
+        patch.backgroundUrl = url;
+        patch.backgroundAsset = "";
+        patch.backgroundKind = file.type.startsWith("video/") || /\.(mp4|webm)$/i.test(file.name) ? "video" : "image";
+      } else if (type === "audio") {
+        patch.audioUrl = url;
+        patch.audioAsset = "";
+      } else if (type === "cursor") {
+        patch.cursorUrl = url;
+        patch.cursorAsset = "";
+        patch.cursorPreset = "default";
+      } else if (type === "avatar") {
+        patch.avatar = url;
+      }
+      if (!saveProfilePatch(patch)) throw new Error("The upload finished, but its profile setting couldn’t be saved.");
+      await flushCloudProfileSave();
+      status.textContent = `${file.name} is saved to your cloud profile and available on other devices.`;
+      if (type === "background") document.querySelector("#edit-background-url").value = url;
+      if (type === "audio") document.querySelector("#edit-audio-url").value = url;
+      if (type === "cursor") document.querySelector("#edit-cursor-url").value = url;
+      return;
+    }
+
+    const id = await storeMedia(file);
+    const patch = {};
+    if (type === "background") {
+      patch.backgroundAsset = id;
+      patch.backgroundUrl = "";
+      patch.backgroundKind = file.type.startsWith("video/") || /\.(mp4|webm)$/i.test(file.name) ? "video" : "image";
+    } else if (type === "audio") {
+      patch.audioAsset = id;
+      patch.audioUrl = "";
+    } else if (type === "cursor") {
+      patch.cursorAsset = id;
+      patch.cursorUrl = "";
+      patch.cursorPreset = "default";
+    }
+    if (!saveProfilePatch(patch)) {
+      await deleteMedia(id);
+      throw new Error("The file was stored, but its profile setting couldn’t be saved.");
+    }
+    status.textContent = `${file.name} is saved in this browser.`;
+    if (type === "background") {
+      document.querySelector("#edit-background-url").value = "";
+    } else if (type === "audio") {
+      document.querySelector("#edit-audio-url").value = "";
+    } else if (type === "cursor") {
+      document.querySelector("#edit-cursor-url").value = "";
+      document.querySelector("#edit-cursor-preset").value = "default";
+    }
+  } catch (error) {
+    status.textContent = error instanceof Error && error.name === "QuotaExceededError"
+      ? "This file is too large for the browser’s available storage. Choose a smaller file or use a media URL."
+      : error instanceof Error
+        ? error.message
+        : "Couldn’t save this file in browser storage.";
+    status.classList.add("is-error");
+  }
+}
+
+function setMediaUrl(kind, value) {
+  const status = document.querySelector("#media-status");
+  if (value && !safeMediaUrl(value)) {
+    status.textContent = "Enter a valid http:// or https:// media URL.";
+    status.classList.add("is-error");
+    return;
+  }
+  const patch = {};
+  if (kind === "background") {
+    patch.backgroundUrl = value.trim();
+    patch.backgroundAsset = "";
+    patch.backgroundKind = /\.(mp4|webm)(?:$|[?#])/i.test(value) ? "video" : "image";
+  } else if (kind === "audio") {
+    patch.audioUrl = value.trim();
+    patch.audioAsset = "";
+  } else {
+    patch.cursorUrl = value.trim();
+    patch.cursorAsset = "";
+    patch.cursorPreset = "default";
+  }
+  if (saveProfilePatch(patch)) {
+    status.textContent = value ? "Media URL saved." : "Media URL cleared.";
+    status.classList.remove("is-error");
+  }
+}
+
+document.querySelector("#edit-background-file").addEventListener("change", (event) => {
+  const [file] = event.target.files;
+  if (!file) return;
+  const valid = file.type.startsWith("image/") || ["video/mp4", "video/webm"].includes(file.type) ||
+    /\.(gif|tif|tiff|heic|heif|raw|dng|cr2|nef|arw|mp4|webm)$/i.test(file.name);
+  if (!valid) {
+    document.querySelector("#media-status").textContent = "Choose an image, MP4, or WebM file.";
+    document.querySelector("#media-status").classList.add("is-error");
+  } else {
+    saveUploadedMedia(file, "background");
+  }
+  event.target.value = "";
+});
+
+document.querySelector("#edit-audio-file").addEventListener("change", (event) => {
+  const [file] = event.target.files;
+  if (!file) return;
+  if (!file.type.startsWith("audio/") && !/\.(mp3|m4a|aac|ogg|wav|flac|opus)$/i.test(file.name)) {
+    document.querySelector("#media-status").textContent = "Choose a standard audio file such as MP3, M4A, OGG, or WAV.";
+    document.querySelector("#media-status").classList.add("is-error");
+  } else {
+    saveUploadedMedia(file, "audio");
+  }
+  event.target.value = "";
+});
+
+document.querySelector("#edit-cursor-file").addEventListener("change", (event) => {
+  const [file] = event.target.files;
+  if (!file) return;
+  if (!["image/png", "image/svg+xml", "image/x-icon", "image/vnd.microsoft.icon"].includes(file.type) &&
+      !/\.(png|svg|ico)$/i.test(file.name)) {
+    document.querySelector("#media-status").textContent = "Choose a PNG, SVG, or ICO cursor image.";
+    document.querySelector("#media-status").classList.add("is-error");
+  } else {
+    saveUploadedMedia(file, "cursor");
+  }
+  event.target.value = "";
+});
+
+document.querySelector("#edit-background-url").addEventListener("change", (event) => setMediaUrl("background", event.target.value));
+document.querySelector("#edit-audio-url").addEventListener("change", (event) => setMediaUrl("audio", event.target.value));
+document.querySelector("#edit-cursor-url").addEventListener("change", (event) => setMediaUrl("cursor", event.target.value));
+
+document.querySelector("#remove-background").addEventListener("click", () => {
+  if (saveProfilePatch({ backgroundAsset: "", backgroundUrl: "" })) {
+    document.querySelector("#edit-background-url").value = "";
+    document.querySelector("#media-status").textContent = "Background removed.";
+  }
+});
+document.querySelector("#remove-audio").addEventListener("click", () => {
+  if (saveProfilePatch({ audioAsset: "", audioUrl: "" })) {
+    document.querySelector("#edit-audio-url").value = "";
+    document.querySelector("#media-status").textContent = "Audio removed.";
+  }
+});
+document.querySelector("#reset-cursor").addEventListener("click", () => {
+  if (saveProfilePatch({ cursorAsset: "", cursorUrl: "", cursorPreset: "default" })) {
+    document.querySelector("#edit-cursor-url").value = "";
+    document.querySelector("#edit-cursor-preset").value = "default";
+    document.querySelector("#media-status").textContent = "Cursor reset to default.";
+  }
+});
+
+linkEditorList.addEventListener("change", async (event) => {
+  const input = event.target.closest("[data-link-emblem]");
+  const row = input?.closest(".link-editor-row");
+  const [file] = input?.files || [];
+  if (!row || !file) return;
+  if (!file.type.startsWith("image/") && !/\.(jpe?g|png|gif|tiff?|heic|heif|webp|raw|dng|cr2|nef|arw)$/i.test(file.name)) {
+    setDashboardStatus("Choose an image file for the link emblem.", true);
+    input.value = "";
+    return;
+  }
+  try {
+    const isCloudUpload = Boolean(supabaseClient && currentCloudUserId);
+    const iconUrl = isCloudUpload ? await uploadCloudMedia(file) : "";
+    const id = isCloudUpload ? "" : await storeMedia(file);
+    if (!row.isConnected) {
+      if (id) await deleteMedia(id);
+      return;
+    }
+    const links = currentEditorLinks();
+    const index = Array.from(linkEditorList.querySelectorAll(".link-editor-row")).indexOf(row);
+    if (index < 0) {
+      if (id) await deleteMedia(id);
+      return;
+    }
+    links[index].iconAsset = id;
+    links[index].iconUrl = iconUrl;
+    if (!saveProfilePatch({ links })) {
+      if (id) await deleteMedia(id);
+      return;
+    }
+    if (isCloudUpload) await flushCloudProfileSave();
+    renderLinkEditor(links);
+    setDashboardStatus(isCloudUpload
+      ? "Link emblem is saved to your cloud profile for other devices."
+      : "Link emblem saved in this browser.");
+  } catch (error) {
+    setDashboardStatus(error instanceof Error && error.name === "QuotaExceededError"
+      ? "This image is too large for the browser’s available storage."
+      : error instanceof Error ? error.message : "Couldn’t save this link emblem.", true);
+  }
 });
 
 linkEditorList.addEventListener("input", (event) => {
@@ -599,7 +1405,12 @@ linkEditorList.addEventListener("click", (event) => {
   const row = event.target.closest(".link-editor-row");
   if (!row) return;
   const index = Number(row.dataset.index);
-  if (event.target.closest("[data-remove-link]")) {
+  if (event.target.closest("[data-remove-link-emblem]")) {
+    const links = currentEditorLinks();
+    links[index].iconAsset = "";
+    links[index].iconUrl = "";
+    if (saveProfilePatch({ links })) renderLinkEditor(links);
+  } else if (event.target.closest("[data-remove-link]")) {
     const links = currentEditorLinks();
     links.splice(index, 1);
     saveProfilePatch({ links });
@@ -657,6 +1468,11 @@ document.querySelector("#edit-public").addEventListener("change", (event) => {
 document.querySelector("#edit-avatar").addEventListener("change", async (event) => {
   const [file] = event.target.files;
   if (!file) return;
+  if (supabaseClient && currentCloudUserId) {
+    await saveUploadedMedia(file, "avatar");
+    event.target.value = "";
+    return;
+  }
   setDashboardStatus("Preparing your photo…");
   try {
     const avatar = await convertAvatar(file);
@@ -727,9 +1543,30 @@ signupForm.addEventListener("submit", async (event) => {
   button.querySelector("span").textContent = "Saving your corner…";
 
   try {
-    const status = usernameStatus(username);
+    const status = usernameStatus(username, !supabaseClient);
     if (!status.valid) {
       setMessage(status.text || "Please choose a valid username.");
+      return;
+    }
+
+    if (supabaseClient) {
+      const { data, error } = await supabaseClient.auth.signUp({
+        email,
+        password,
+        options: { data: { name, username } }
+      });
+      if (error) throw error;
+      if (!data.user) throw new Error("Supabase didn’t return a new account.");
+      if (!data.session) {
+        setMessage("Account created. Confirm the email, then log in on any device.", "success");
+        return;
+      }
+
+      currentCloudUserId = data.user.id;
+      const profile = accountFromCloudRow(await loadCloudProfile(data.user.id), email);
+      if (!profile) throw new Error("Your cloud profile wasn’t created. Apply the Supabase setup SQL and try again.");
+      showDashboard(profile);
+      localStorage.removeItem("halo.demo-transfer.v1");
       return;
     }
 
@@ -746,7 +1583,15 @@ signupForm.addEventListener("submit", async (event) => {
       name, email, username, salt, passwordHash, createdAt: new Date().toISOString(), public: true,
       bio: transferred?.bio || "", location: transferred?.location || "", links: transferred?.links || [],
       accent: transferred?.accent || "#b89af3", background: transferred?.background || "#29243a",
-      font: transferred?.font || "manrope", avatar: transferred?.avatar || ""
+      font: transferred?.font || "manrope", avatar: transferred?.avatar || "",
+      layoutMode: transferred?.layoutMode || "panel",
+      backgroundAsset: transferred?.backgroundAsset || "", backgroundUrl: transferred?.backgroundUrl || "",
+      backgroundKind: transferred?.backgroundKind || "image", overlayOpacity: transferred?.overlayOpacity ?? 35,
+      audioAsset: transferred?.audioAsset || "", audioUrl: transferred?.audioUrl || "",
+      audioLoop: transferred?.audioLoop ?? true,
+      cursorAsset: transferred?.cursorAsset || "", cursorUrl: transferred?.cursorUrl || "",
+      cursorPreset: transferred?.cursorPreset || "default", cursorSize: transferred?.cursorSize ?? 32,
+      cursorHotspotX: transferred?.cursorHotspotX ?? 0, cursorHotspotY: transferred?.cursorHotspotY ?? 0
     }));
     localStorage.removeItem("halo.demo-transfer.v1");
     localStorage.setItem(STORAGE_KEY, JSON.stringify(accounts));
@@ -761,9 +1606,15 @@ signupForm.addEventListener("submit", async (event) => {
 
 document.querySelector("#save-profile-button").addEventListener("click", () => {
   if (!currentAccount) return;
-  setDashboardStatus(isDemoMode
-    ? "Demo changes remain local and are not published."
-    : "Profile changes saved in this browser.");
+  if (currentCloudUserId) {
+    flushCloudProfileSave().catch((error) => {
+      setDashboardStatus(error instanceof Error ? `Cloud sync failed: ${error.message}` : "Cloud sync failed.", true);
+    });
+  } else {
+    setDashboardStatus(isDemoMode
+      ? "Demo changes remain local and are not published."
+      : "Profile changes saved in this browser.");
+  }
 });
 
 document.querySelector("#share-profile-button").addEventListener("click", () => {
@@ -796,6 +1647,16 @@ loginForm.addEventListener("submit", async (event) => {
   button.querySelector("span").textContent = "Checking…";
 
   try {
+    if (supabaseClient) {
+      const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      if (!data.user) throw new Error("Supabase didn’t return a signed-in account.");
+      const row = await loadCloudProfile(data.user.id);
+      if (!row) throw new Error("Your cloud profile is missing. Apply the Supabase setup SQL or contact the site owner.");
+      showDashboard(accountFromCloudRow(row, data.user.email || email));
+      return;
+    }
+
     const account = getAccounts().find((item) => item.email === email);
     if (!account || await hashPassword(password, account.salt) !== account.passwordHash) {
       setMessage("We couldn’t find a matching email and password in this browser.");
@@ -810,7 +1671,7 @@ loginForm.addEventListener("submit", async (event) => {
   }
 });
 
-document.querySelector("#signout-button").addEventListener("click", () => {
+document.querySelector("#signout-button").addEventListener("click", async () => {
   if (isDemoMode) {
     isDemoMode = false;
     currentAccount = null;
@@ -824,6 +1685,18 @@ document.querySelector("#signout-button").addEventListener("click", () => {
     document.querySelector("#try-demo-button").focus();
     return;
   }
+  if (currentCloudUserId && supabaseClient) {
+    try {
+      await flushCloudProfileSave();
+      const { error } = await supabaseClient.auth.signOut();
+      if (error) throw error;
+    } catch (error) {
+      setDashboardStatus(error instanceof Error ? `Couldn’t sign out: ${error.message}` : "Couldn’t sign out.", true);
+      return;
+    }
+  }
+  clearTimeout(cloudSaveTimer);
+  currentCloudUserId = null;
   sessionStorage.removeItem(SESSION_KEY);
   currentAccount = null;
   dashboardPanel.hidden = true;
@@ -835,27 +1708,49 @@ document.querySelector("#signout-button").addEventListener("click", () => {
   switchTab("login");
 });
 
-try {
+async function initializeApp() {
   const requestedUsername = new URLSearchParams(window.location.search).get("username");
+  if (cloudConfigIsIncomplete) {
+    setMessage("Supabase config needs both a project URL and public anon key. Browser-only account mode remains available.");
+  }
+
   if (requestedUsername !== null) {
-    const account = getAccounts().find((item) => item.username === requestedUsername.toLowerCase());
-    if (account) {
-      showPublicProfile(account);
-    } else {
-      showProfileNotFound("Check the username, or come back once they’ve claimed their halo.");
+    if (supabaseClient) {
+      const row = await loadPublicCloudProfile(requestedUsername.toLowerCase());
+      if (row) {
+        showPublicProfile(accountFromCloudRow(row));
+        return;
+      }
     }
-  } else {
-    const savedEmail = sessionStorage.getItem(SESSION_KEY);
-    if (savedEmail) {
-      const account = getAccounts().find((item) => item.email === savedEmail);
-      if (account) showDashboard(account);
-      else sessionStorage.removeItem(SESSION_KEY);
+    const localAccount = getAccounts().find((item) => item.username === requestedUsername.toLowerCase());
+    if (localAccount) showPublicProfile(localAccount);
+    else showProfileNotFound("Check the username, or come back once they’ve claimed their halo.");
+    return;
+  }
+
+  if (supabaseClient) {
+    const { data, error } = await supabaseClient.auth.getSession();
+    if (error) throw error;
+    if (data.session?.user) {
+      const row = await loadCloudProfile(data.session.user.id);
+      if (!row) throw new Error("Your cloud profile is missing. Apply the Supabase setup SQL or contact the site owner.");
+      showDashboard(accountFromCloudRow(row, data.session.user.email || ""));
+      return;
     }
   }
-} catch (error) {
+
+  const savedEmail = sessionStorage.getItem(SESSION_KEY);
+  if (savedEmail) {
+    const account = getAccounts().find((item) => item.email === savedEmail);
+    if (account) showDashboard(account);
+    else sessionStorage.removeItem(SESSION_KEY);
+  }
+}
+
+initializeApp().catch((error) => {
   if (new URLSearchParams(window.location.search).has("username")) {
-    showProfileNotFound(error instanceof Error ? error.message : "Couldn’t load this profile.");
+    showProfileNotFound(error instanceof Error ? `Couldn’t load this profile: ${error.message}` : "Couldn’t load this profile.");
   } else {
     setMessage(error instanceof Error ? error.message : "Couldn’t restore your saved account.");
   }
-}
+});

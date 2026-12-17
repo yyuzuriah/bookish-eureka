@@ -545,6 +545,146 @@ th { color:var(--text); } td { color:var(--muted); }
 }
 @media (max-width:480px) {
   .topbar { min-height:66px; }
+}
+
+  body.has-public-profile { min-height: 100dvh; overflow: hidden; }
+  body.has-public-profile .page-shell { width: 100%; min-height: 100dvh; margin: 0; }
+  body.has-public-profile .topbar,
+  body.has-public-profile .footer,
+  body.has-public-profile .ambient { display: none; }
+  body.has-public-profile .main-content.is-profile {
+    position: fixed;
+    z-index: 1;
+    inset: 0;
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 100dvh;
+    overflow: auto;
+    padding: clamp(14px, 3vh, 32px);
+  }
+  body.has-public-profile .public-profile {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    width: 100%;
+    min-height: calc(100dvh - clamp(28px, 6vh, 64px));
+    align-items: center;
+    justify-items: center;
+    animation: none;
+  }
+  body.has-public-profile .profile-home-link { display: none; }
+  body.has-public-profile .public-profile.is-demo-profile .profile-home-link {
+    position: fixed;
+    z-index: 6;
+    top: max(14px, env(safe-area-inset-top));
+    left: max(16px, env(safe-area-inset-left));
+    display: block;
+    margin: 0;
+  }
+  .profile-backdrop, .profile-scrim {
+    position: fixed;
+    z-index: 0;
+    inset: 0;
+    overflow: hidden;
+    background:
+      radial-gradient(ellipse at 50% 20%, color-mix(in srgb, var(--profile-accent, #b89af3) 18%, transparent), transparent 55%),
+      var(--profile-background, #17151e);
+  }
+  .profile-backdrop img, .profile-backdrop video { width: 100%; height: 100%; object-fit: cover; }
+  .profile-scrim {
+    z-index: 1;
+    opacity: .35;
+    background: linear-gradient(180deg, rgba(7, 7, 11, .38), rgba(7, 7, 11, .66));
+    pointer-events: none;
+  }
+  .profile-card {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    width: min(520px, calc(100vw - 32px));
+    max-height: calc(100dvh - 28px);
+    flex-direction: column;
+    border-color: rgba(255,255,255,.15);
+    border-radius: clamp(17px, 2.8vw, 25px);
+    background: linear-gradient(150deg, rgba(22,22,30,.76), rgba(14,15,20,.84));
+    box-shadow: 0 26px 90px rgba(0,0,0,.42), inset 0 1px rgba(255,255,255,.08);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+  }
+  .profile-cover { min-height: clamp(105px, 18vh, 174px); flex: 0 0 auto; overflow: visible; }
+  .profile-cover-art { position: absolute; z-index: 0; inset: 0; overflow: hidden; pointer-events: none; }
+  .profile-avatar { z-index: 1; }
+  .profile-body { overflow-y: auto; padding: clamp(47px, 7vh, 58px) clamp(20px, 5vw, 34px) 25px; }
+  .profile-body h2 { font-size: clamp(26px, 5vw, 36px); }
+  .profile-bio { font-size: clamp(13px, 1.8vw, 15px); }
+  .profile-links { margin-top: 21px; padding-top: 16px; }
+  .profile-links h3 { text-align: center; }
+  .profile-link-list { gap: 9px; }
+  .profile-link-card { min-height: 47px; border-radius: 999px; background: rgba(255,255,255,.07); }
+  .profile-link-icon img { width: 100%; height: 100%; border-radius: inherit; object-fit: cover; }
+  .profile-audio-pill {
+    position: fixed;
+    z-index: 5;
+    right: max(16px, env(safe-area-inset-right));
+    bottom: max(16px, env(safe-area-inset-bottom));
+    display: flex;
+    min-height: 43px;
+    align-items: center;
+    gap: 9px;
+    padding: 6px 12px;
+    border: 1px solid rgba(255,255,255,.17);
+    border-radius: 999px;
+    background: rgba(17,18,24,.82);
+    box-shadow: 0 8px 26px rgba(0,0,0,.3);
+    backdrop-filter: blur(18px);
+  }
+  .profile-audio-pill button { display: grid; width: 25px; height: 25px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: #f0eafa; cursor: pointer; place-items: center; }
+  .profile-audio-pill button:hover { background: rgba(255,255,255,.12); }
+  .profile-audio-pill label { display: flex; width: 76px; }
+  .profile-audio-pill input { width: 100%; accent-color: #c0a4f6; }
+  .profile-cursor { position: fixed; z-index: 8; display: grid; width: 32px; height: 32px; transform: translate(calc(-1 * var(--cursor-hotspot-x, 0px)), calc(-1 * var(--cursor-hotspot-y, 0px))); color: #f5dcff; filter: drop-shadow(0 2px 6px rgba(0,0,0,.65)); pointer-events: none; place-items: center; }
+  .profile-cursor img { width: 100%; height: 100%; object-fit: contain; }
+  .has-custom-cursor, .has-custom-cursor * { cursor: none !important; }
+  .is-bleed .profile-card { width: min(680px, calc(100vw - 28px)); border-color: transparent; background: transparent; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  .is-bleed .profile-cover { background: transparent; }
+  .is-bleed .profile-cover::before { display: none; }
+  .is-bleed .profile-avatar { border-color: rgba(20,19,27,.82); }
+  .is-bleed .profile-body { text-shadow: 0 1px 14px rgba(0,0,0,.6); }
+  .is-bleed .profile-links { border-color: rgba(255,255,255,.2); }
+  .is-bleed .profile-link-card { background: rgba(10,11,15,.36); backdrop-filter: blur(12px); }
+  .customization-drawer summary { color: #e7e4ee; cursor: pointer; font-family: "Manrope", sans-serif; font-size: 14px; font-weight: 600; }
+  .customization-drawer[open] summary { margin-bottom: 14px; }
+  .customization-drawer h4 { margin: 22px 0 4px; color: #d7c8f0; font-size: 11px; }
+  .customization-drawer .field-label { margin-top: 12px; }
+  .customization-drawer .text-input { margin-top: 6px; }
+  .customization-drawer .file-input { margin-top: 5px; }
+  .range-field { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 16px; color: #d0ced8; font-size: 10px; }
+  .range-field input { width: 100%; accent-color: #c0a4f6; }
+  .cursor-controls { margin-top: 12px; }
+  .cursor-controls .text-input { height: 38px; }
+  .media-status { min-height: 14px; margin: 15px 0 0; color: #a7d9bf; font-size: 10px; line-height: 1.5; }
+  .media-status.is-error { color: #f0b5c2; }
+  .link-icon-input { width: 100%; margin-top: 2px; }
+  .link-editor-fields .remove-avatar-button { justify-self: start; font-size: 9px; }
+  .link-editor-fields .remove-avatar-button:disabled { color: #686775; cursor: default; text-decoration: none; }
+  @media (pointer: coarse) {
+    .profile-cursor { display: none !important; }
+    .has-custom-cursor, .has-custom-cursor * { cursor: auto !important; }
+  }
+  @media (max-width: 480px) {
+    body.has-public-profile .main-content.is-profile { padding: max(10px, env(safe-area-inset-top)) 10px max(10px, env(safe-area-inset-bottom)); }
+    body.has-public-profile .public-profile { min-height: calc(100dvh - 20px); }
+    .profile-card { width: min(100%, 430px); max-height: calc(100dvh - 20px); }
+    .profile-cover { min-height: clamp(92px, 15vh, 140px); }
+    .profile-body { padding-top: 45px; }
+    .profile-audio-pill { right: 12px; bottom: max(12px, env(safe-area-inset-bottom)); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .profile-card { animation: none; }
+  }
+@media (max-width:480px) {
   .section-grid,.showcase-grid { grid-template-columns:1fr; }
   .demo-editor { grid-template-columns:1fr; }
   .gallery-strip { grid-template-columns:repeat(2,1fr); }
