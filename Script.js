@@ -422,7 +422,7 @@ function updateAuthStorageNotice() {
     : cloudConfigIsIncomplete
       ? "Supabase settings are incomplete."
       : "Supabase is not configured.";
-  copy.textContent = `${reason} Local accounts are saved per browser and website address, so an account created on localhost won't sign in at halo.io.`;
+  copy.textContent = `${reason} Local accounts are saved per browser and website address, so an account created on localhost won't sign in at the published GitHub Pages site.`;
 }
 
 function switchTab(tab) {
