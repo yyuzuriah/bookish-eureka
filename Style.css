@@ -617,7 +617,7 @@ th { color:var(--text); } td { color:var(--muted); }
   .profile-cover { min-height: clamp(105px, 18vh, 174px); flex: 0 0 auto; overflow: visible; }
   .profile-cover-art { position: absolute; z-index: 0; inset: 0; overflow: hidden; pointer-events: none; }
   .profile-avatar { z-index: 1; }
-  .profile-body { overflow-y: auto; padding: clamp(47px, 7vh, 58px) clamp(20px, 5vw, 34px) 25px; }
+  .profile-body { min-height: 0; flex: 1 1 auto; overflow-y: auto; padding: clamp(47px, 7vh, 58px) clamp(20px, 5vw, 34px) 25px; }
   .profile-body h2 { font-size: clamp(26px, 5vw, 36px); }
   .profile-bio { font-size: clamp(13px, 1.8vw, 15px); }
   .profile-links { margin-top: 21px; padding-top: 16px; }
