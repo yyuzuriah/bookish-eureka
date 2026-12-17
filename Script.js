@@ -42,9 +42,16 @@ const MAX_CLOUD_MEDIA_BYTES = 50 * 1024 * 1024;
 const cloudConfig = window.HALO_SUPABASE_CONFIG;
 const cloudConfigIsIncomplete = Boolean(cloudConfig?.url || cloudConfig?.anonKey) &&
   (!cloudConfig?.url || !cloudConfig?.anonKey);
-const supabaseClient = cloudConfig?.url && cloudConfig?.anonKey && window.supabase?.createClient
-  ? window.supabase.createClient(cloudConfig.url, cloudConfig.anonKey)
-  : null;
+let supabaseClient = null;
+let cloudClientError = "";
+if (cloudConfig?.url && cloudConfig?.anonKey) {
+  try {
+    if (!window.supabase?.createClient) throw new Error("The Supabase client library didn’t load.");
+    supabaseClient = window.supabase.createClient(cloudConfig.url, cloudConfig.anonKey);
+  } catch (error) {
+    cloudClientError = error instanceof Error ? error.message : "Supabase couldn’t be initialized.";
+  }
+}
 const cloudMediaBucket = cloudConfig?.mediaBucket || "halo-media";
 let currentAccount = null;
 let currentCloudUserId = null;
@@ -82,6 +89,21 @@ function cloudSignupSettings(account) {
     cursor_size: account.cursorSize,
     cursor_hotspot_x: account.cursorHotspotX,
     cursor_hotspot_y: account.cursorHotspotY
+  };
+}
+
+function profileTransfer(account) {
+  const {
+    name, username, bio, location, links, accent, background, font, public: isPublic,
+    avatar, layoutMode, backgroundAsset, backgroundUrl, backgroundKind, overlayOpacity,
+    audioAsset, audioUrl, audioLoop, cursorAsset, cursorUrl, cursorPreset, cursorSize,
+    cursorHotspotX, cursorHotspotY
+  } = account;
+  return {
+    name, username, bio, location, links, accent, background, font, public: isPublic,
+    avatar, layoutMode, backgroundAsset, backgroundUrl, backgroundKind, overlayOpacity,
+    audioAsset, audioUrl, audioLoop, cursorAsset, cursorUrl, cursorPreset, cursorSize,
+    cursorHotspotX, cursorHotspotY
   };
 }
 
@@ -184,7 +206,7 @@ function flushCloudProfileSave() {
   if (!supabaseClient || !currentCloudUserId || !currentAccount) return Promise.resolve();
   clearTimeout(cloudSaveTimer);
   const userId = currentCloudUserId;
-  const profile = cloudProfileValues(currentAccount, currentCloudUserId);
+  const profile = cloudProfileValues(currentAccount, userId);
   cloudSaveQueue = cloudSaveQueue.catch(() => {}).then(async () => {
     const { error } = await supabaseClient.from("profiles").update(profile).eq("id", userId).select("id").single();
     if (error) throw error;
@@ -213,15 +235,62 @@ async function uploadCloudMedia(file) {
   return supabaseClient.storage.from(cloudMediaBucket).getPublicUrl(data.path).data.publicUrl;
 }
 
-async function deleteCloudMedia(mediaUrl) {
-  if (!supabaseClient || !mediaUrl) return;
-  const url = new URL(mediaUrl);
-  const prefix = `/storage/v1/object/public/${cloudMediaBucket}/`;
-  const prefixIndex = url.pathname.indexOf(prefix);
-  if (prefixIndex < 0) return;
-  const path = decodeURIComponent(url.pathname.slice(prefixIndex + prefix.length));
-  const { error } = await supabaseClient.storage.from(cloudMediaBucket).remove([path]);
-  if (error) throw error;
+async function migratePendingDemoMedia(email) {
+  if (!supabaseClient || !currentCloudUserId ||
+      localStorage.getItem("halo.pending-cloud-migration-email.v1") !== email) return;
+  const transfer = JSON.parse(localStorage.getItem("halo.cloud-media-transfer.v1") || "null");
+  if (!transfer) {
+    localStorage.removeItem("halo.pending-cloud-migration-email.v1");
+    return;
+  }
+  const patch = {};
+  const uploadAsset = async (id, name) => {
+    if (!id) return "";
+    const blob = await readMedia(id);
+    if (!blob) throw new Error(`Couldn’t find the local ${name} file to transfer.`);
+    const extension = blob.type.split("/")[1]?.replace(/[^a-z0-9]/gi, "") || "bin";
+    return uploadCloudMedia(new File([blob], `${name}.${extension}`, { type: blob.type }));
+  };
+  try {
+    if (transfer.backgroundAsset) {
+      patch.backgroundUrl = await uploadAsset(transfer.backgroundAsset, "background");
+      patch.backgroundAsset = "";
+      patch.backgroundKind = transfer.backgroundKind || "image";
+    }
+    if (transfer.audioAsset) {
+      patch.audioUrl = await uploadAsset(transfer.audioAsset, "audio");
+      patch.audioAsset = "";
+    }
+    if (transfer.cursorAsset) {
+      patch.cursorUrl = await uploadAsset(transfer.cursorAsset, "cursor");
+      patch.cursorAsset = "";
+      patch.cursorPreset = "default";
+    }
+    if (isSafeAvatar(transfer.avatar)) {
+      const avatarBlob = await (await fetch(transfer.avatar)).blob();
+      patch.avatar = await uploadCloudMedia(new File([avatarBlob], "avatar.jpg", { type: avatarBlob.type || "image/jpeg" }));
+    }
+    if (Array.isArray(transfer.links)) {
+      const links = currentAccount.links.map((link, index) => ({ ...link }));
+      for (let index = 0; index < Math.min(links.length, transfer.links.length); index++) {
+        if (transfer.links[index]?.iconAsset) {
+          links[index].iconUrl = await uploadAsset(transfer.links[index].iconAsset, `link-emblem-${index + 1}`);
+          links[index].iconAsset = "";
+        }
+      }
+      if (links.some((link, index) => link.iconUrl !== currentAccount.links[index]?.iconUrl)) patch.links = links;
+    }
+    if (Object.keys(patch).length) {
+      if (!saveProfilePatch(patch)) throw new Error("Couldn’t save the transferred media to your profile.");
+      await flushCloudProfileSave();
+    }
+    localStorage.removeItem("halo.cloud-media-transfer.v1");
+    localStorage.removeItem("halo.pending-cloud-migration-email.v1");
+  } catch (error) {
+    setDashboardStatus(error instanceof Error
+      ? `Cloud media transfer failed: ${error.message}. Your original files remain on this device.`
+      : "Cloud media transfer failed. Your original files remain on this device.", true);
+  }
 }
 
 function openMediaDatabase() {
@@ -1018,7 +1087,9 @@ function showDashboard(account, demo = false) {
     ? "Try the controls and watch your sample page come to life."
     : currentCloudUserId
       ? "Shape your little corner. Profile edits and uploaded media sync across your devices."
-      : "Shape your little corner. Changes save in this browser as you go.";
+      : supabaseClient
+        ? "This profile is browser-only. Create a Supabase account with the same email to migrate it and sync across devices."
+        : "Shape your little corner. Changes save in this browser as you go.";
   document.querySelector(".preview-help").textContent = isDemoMode
     ? "This sample is just for exploring. Your edits reset when you leave."
     : "This preview updates as you edit. Your page opens in a new tab.";
@@ -1027,7 +1098,9 @@ function showDashboard(account, demo = false) {
     ? "Demo changes are temporary; nothing is saved or published."
     : currentCloudUserId
       ? "Your profile and media are stored in your cloud account."
-      : "Your changes are saved in this browser.");
+      : supabaseClient
+        ? "This is a browser-only profile. Sign out and create a cloud account with the same email to migrate it."
+        : "Your changes are saved in this browser.");
   document.querySelector("#edit-name").value = currentAccount.name;
   document.querySelector("#edit-username").value = currentAccount.username;
   document.querySelector("#edit-bio").value = currentAccount.bio;
@@ -1251,11 +1324,13 @@ async function saveUploadedMedia(file, type) {
       document.querySelector("#edit-cursor-preset").value = "default";
     }
   } catch (error) {
-    status.textContent = error instanceof Error && error.name === "QuotaExceededError"
-      ? "This file is too large for the browser’s available storage. Choose a smaller file or use a media URL."
-      : error instanceof Error
-        ? error.message
-        : "Couldn’t save this file in browser storage.";
+    status.textContent = cloudUpload
+      ? error instanceof Error ? `Cloud upload failed: ${error.message}` : "Cloud upload failed."
+      : error instanceof Error && error.name === "QuotaExceededError"
+        ? "This file is too large for the browser’s available storage. Choose a smaller file or use a media URL."
+        : error instanceof Error
+          ? error.message
+          : "Couldn’t save this file in browser storage.";
     status.classList.add("is-error");
   }
 }
@@ -1550,13 +1625,28 @@ signupForm.addEventListener("submit", async (event) => {
     }
 
     if (supabaseClient) {
+      const demoTransfer = JSON.parse(localStorage.getItem("halo.demo-transfer.v1") || "null");
+      const localAccount = getAccounts().find((account) => account.email === email);
+      const transferred = demoTransfer || (localAccount ? profileTransfer(localAccount) : null);
+      const signupAccount = normalizeAccount({
+        ...transferred,
+        name, email, username,
+        public: transferred?.public ?? true,
+        accent: transferred?.accent || "#b89af3",
+        background: transferred?.background || "#29243a",
+        font: transferred?.font || "manrope"
+      });
       const { data, error } = await supabaseClient.auth.signUp({
         email,
         password,
-        options: { data: { name, username } }
+        options: { data: { name, username, profile_settings: cloudSignupSettings(signupAccount) } }
       });
       if (error) throw error;
       if (!data.user) throw new Error("Supabase didn’t return a new account.");
+      if (transferred) {
+        localStorage.setItem("halo.cloud-media-transfer.v1", JSON.stringify(transferred));
+        localStorage.setItem("halo.pending-cloud-migration-email.v1", email);
+      }
       if (!data.session) {
         setMessage("Account created. Confirm the email, then log in on any device.", "success");
         return;
@@ -1566,7 +1656,7 @@ signupForm.addEventListener("submit", async (event) => {
       const profile = accountFromCloudRow(await loadCloudProfile(data.user.id), email);
       if (!profile) throw new Error("Your cloud profile wasn’t created. Apply the Supabase setup SQL and try again.");
       showDashboard(profile);
-      localStorage.removeItem("halo.demo-transfer.v1");
+      await migratePendingDemoMedia(email);
       return;
     }
 
@@ -1654,6 +1744,7 @@ loginForm.addEventListener("submit", async (event) => {
       const row = await loadCloudProfile(data.user.id);
       if (!row) throw new Error("Your cloud profile is missing. Apply the Supabase setup SQL or contact the site owner.");
       showDashboard(accountFromCloudRow(row, data.user.email || email));
+      await migratePendingDemoMedia(data.user.email || email);
       return;
     }
 
@@ -1710,7 +1801,9 @@ document.querySelector("#signout-button").addEventListener("click", async () => 
 
 async function initializeApp() {
   const requestedUsername = new URLSearchParams(window.location.search).get("username");
-  if (cloudConfigIsIncomplete) {
+  if (cloudClientError) {
+    setMessage(`Cloud accounts are unavailable: ${cloudClientError}`);
+  } else if (cloudConfigIsIncomplete) {
     setMessage("Supabase config needs both a project URL and public anon key. Browser-only account mode remains available.");
   }
 
@@ -1735,6 +1828,7 @@ async function initializeApp() {
       const row = await loadCloudProfile(data.session.user.id);
       if (!row) throw new Error("Your cloud profile is missing. Apply the Supabase setup SQL or contact the site owner.");
       showDashboard(accountFromCloudRow(row, data.session.user.email || ""));
+      await migratePendingDemoMedia(data.session.user.email || "");
       return;
     }
   }

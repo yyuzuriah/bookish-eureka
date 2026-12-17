@@ -18,8 +18,13 @@ npm start
 
 Open `http://localhost:8000`.
 
-## Supabase configuration
+## Supabase setup for cross-device profiles and media
 
-The static prototype stores accounts and profile settings in localStorage and uploaded background, audio, cursor, and link-emblem files in IndexedDB. Public profiles fill the viewport and support image/video backgrounds, an optional overlay panel, custom cursors, and visitor-controlled audio. Uploaded files are available only in the same browser; use hosted storage for shareable media when deploying a real public service.
+The app stays browser-only when `supabase-config.js` is left blank. To sync accounts, profile settings, avatars, backgrounds, audio, cursors, and link emblems across devices:
 
-For hosted accounts, set a project URL and public anon key in `supabase-config.js`. Create a `profiles` table with RLS policies that allow owners to update their own rows and permit public reads for profiles with `public = true`. Configure Storage buckets for avatars and backgrounds. Never expose a Supabase service-role key in browser code.
+1. Create a Supabase project and set its project URL and public anon/publishable key in `supabase-config.js`. The browser key is public; never put a service-role key there.
+2. Run [`supabase-schema.sql`](./supabase-schema.sql) in the Supabase SQL Editor. It creates the profile table, signup trigger, RLS policies, and the `halo-media` bucket.
+3. Enable email/password authentication and set the Supabase Site URL and allowed redirect URLs to your deployed site.
+4. Sign up or log in with Supabase on each device. Public profiles can then be opened by their `?username=...` link; new uploads and profile edits sync to the cloud.
+
+Uploads are limited to 50 MB each. The media bucket is public-read so published profile pages can load assets without requiring a visitor login; **anyone with a media URL can access that file, even if its profile is private**. Only authenticated users can upload into or modify their own folder. Do not upload sensitive/private files. Existing local profiles and media remain in that browser; creating a Supabase account with the same email migrates locally stored profile media when signed in on the original device.
